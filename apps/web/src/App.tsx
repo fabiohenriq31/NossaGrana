@@ -1,54 +1,43 @@
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useRef,
   lazy,
   Suspense,
 } from "react";
-import {
-  Routes,
-  Route,
-  Navigate,
-  useNavigate,
-  useLocation,
-} from "react-router-dom";
-import { Toaster, toast } from "sonner";
+import { useNavigate, useLocation } from "react-router-dom";
 import type { Overview } from "../../../packages/shared/src/types";
 import { api, fetchOverview } from "./lib/api";
+import { entryView, isReturning, markVisit } from "./lib/entry";
 import { currentMonth } from "./lib/utils";
-import { Shell } from "./components/Shell";
-import { LoadingSkeleton, EmptyState } from "./components/common";
-import { Button } from "./components/ui/button";
-import { Editor, type EditorState } from "./components/Editors";
-import { Dashboard } from "./pages/Dashboard";
-import { BudgetPage } from "./pages/Budget";
-import { EnviarPage } from "./pages/Enviar";
-import { TransactionsPage } from "./pages/TransactionsPage";
-import { AccountsPage, CardsPage, InvoicesPage } from "./pages/AccountsCards";
-import { PlanningPage, CalendarPage } from "./pages/PlanningCalendar";
-import { CategoriesPage, ReportsPage } from "./pages/CategoriesReports";
-import { SettingsPage, LoginPage } from "./pages/SettingsLogin";
-import { PlanPage, FeatureGate } from "./pages/Plan";
+import { LoadingSkeleton } from "./components/LoadingSkeleton";
 import { HomePage } from "./pages/Home";
-const AdminPage = lazy(() =>
-  import("./pages/Admin").then((m) => ({ default: m.AdminPage })),
-);
-const FinancialHealthPage = lazy(() => import("./pages/FinancialHealth"));
+// a Home abre sozinha; login e app chegam em arquivos separados
+const loadApp = () => import("./SignedApp"),
+  loadLogin = () => import("./pages/SettingsLogin"),
+  SignedApp = lazy(loadApp),
+  LoginPage = lazy(() => loadLogin().then((m) => ({ default: m.LoginPage }))),
+  EntryError = lazy(() => import("./pages/EntryError")),
+  Toaster = lazy(() => import("sonner").then((m) => ({ default: m.Toaster })));
 /** App instalado na tela inicial: abre no login (ou no sistema), nunca na Home. */
 const isInstalledApp = () =>
   window.matchMedia?.("(display-mode: standalone)").matches ||
   (navigator as Navigator & { standalone?: boolean }).standalone === true;
+// lido uma vez, antes de o tema ser salvo
+const returningAtStart = isReturning(localStorage);
+if (returningAtStart) void loadApp().catch(() => {});
 export default function App() {
   const [data, setData] = useState<Overview | null>(null),
     [loading, setLoading] = useState(true),
+    [returning, setReturning] = useState(returningAtStart),
+    [entered, setEntered] = useState(false),
     [error, setError] = useState(""),
     [month, setMonth] = useState(currentMonth()),
     [theme, setTheme] = useState(
       () => localStorage.getItem("ng-theme") || "dark",
-    ),
-    [search, setSearch] = useState(""),
-    [editor, setEditor] = useState<EditorState>(null);
+    );
   const navigate = useNavigate();
   const location = useLocation();
   useEffect(() => {
@@ -61,24 +50,43 @@ export default function App() {
       setMonth(requested);
   }, [location.pathname, location.search]);
   const requestVersion = useRef(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.className = theme;
     localStorage.setItem("ng-theme", theme);
   }, [theme]);
+  const remember = useCallback((signedIn: boolean) => {
+    markVisit(localStorage, signedIn);
+    setReturning(signedIn);
+  }, []);
   const refresh = useCallback(async () => {
     const version = ++requestVersion.current;
     const result = await fetchOverview(month);
     if (version !== requestVersion.current) return;
     setData(result);
+    setEntered(true);
+    remember(true);
     setError("");
-  }, [month]);
+  }, [month, remember]);
+  const check = useCallback(
+    () =>
+      refresh()
+        .catch((e) => {
+          if (e.status === 401) {
+            setError("");
+            remember(false);
+          } else
+            setError(
+              e.status
+                ? e.message
+                : "Sem conexão com o servidor. Confira a internet e tente de novo.",
+            );
+        })
+        .finally(() => setLoading(false)),
+    [refresh, remember],
+  );
   useEffect(() => {
-    refresh()
-      .catch((e) => {
-        if (e.status !== 401) setError(e.message);
-      })
-      .finally(() => setLoading(false));
-  }, [refresh]);
+    void check();
+  }, [check]);
   const authenticated = !!data;
   useEffect(() => {
     if (!authenticated) return;
@@ -98,225 +106,82 @@ export default function App() {
       await api("/auth/logout", { method: "POST" });
     } catch (e) {
       if ((e as { status?: number }).status !== 401)
-        toast.error((e as Error).message);
+        void import("sonner").then(({ toast }) =>
+          toast.error((e as Error).message),
+        );
     } finally {
       requestVersion.current++;
+      remember(false);
       setData(null);
       navigate("/");
     }
   }
-  const edit = (item: Overview["transactions"][number]) =>
-      setEditor({ kind: "transaction", item }),
-    newTransaction = () => setEditor({ kind: "transaction" }),
-    pay = (item: Overview["invoices"][number]) =>
-      setEditor({ kind: "pay", item });
-  const common = { data: data!, month, setMonth };
+  const view = entryView({
+    signedIn: authenticated,
+    checking: loading,
+    failed: !!error,
+    returning,
+    path: location.pathname,
+    search: location.search,
+    installed: isInstalledApp(),
+  });
+  // adianta a próxima tela quando a atual já está pronta
+  useEffect(() => {
+    if (view !== "home" && view !== "login") return;
+    const id = window.setTimeout(
+      () => void (view === "home" ? loadLogin : loadApp)().catch(() => {}),
+      2500,
+    );
+    return () => clearTimeout(id);
+  }, [view]);
+  const skeleton = (
+    <div className="initial-loading">
+      <LoadingSkeleton />
+    </div>
+  );
   return (
     <>
-      <Toaster
-        richColors
-        theme={theme === "light" ? "light" : "dark"}
-        position="top-center"
-      />
-      {loading ? (
-        <div className="initial-loading">
-          <LoadingSkeleton />
-        </div>
-      ) : !data ? (
-        error ? (
-          <div className="login-page">
-            <EmptyState
-              text={error}
-              action={
-                <Button
-                  onClick={() => {
-                    setLoading(true);
-                    refresh()
-                      .catch((e) => setError(e.message))
-                      .finally(() => setLoading(false));
-                  }}
-                >
-                  Tentar novamente
-                </Button>
-              }
-            />
-          </div>
-        ) : location.pathname === "/" &&
-          !location.search.includes("convite=") &&
-          !isInstalledApp() ? (
-          <HomePage />
-        ) : (
+      {(entered || view !== "home") && (
+        <Suspense fallback={null}>
+          <Toaster
+            richColors
+            theme={theme === "light" ? "light" : "dark"}
+            position="top-center"
+          />
+        </Suspense>
+      )}
+      <Suspense fallback={skeleton}>
+        {view === "home" ? (
+          <HomePage theme={theme} setTheme={setTheme} />
+        ) : view === "loading" ? (
+          skeleton
+        ) : view === "error" ? (
+          <EntryError
+            text={error}
+            retry={() => {
+              setLoading(true);
+              void check();
+            }}
+          />
+        ) : view === "login" || !data ? (
           <LoginPage
             key={location.pathname}
             onLogin={refresh}
             initialMode={location.pathname === "/cadastro" ? "signup" : "login"}
             showHomeLink={!isInstalledApp()}
           />
-        )
-      ) : (
-        <Shell
-          data={data}
-          theme={theme}
-          setTheme={setTheme}
-          onSearch={setSearch}
-          onLogout={logout}
-          onNotifications={() => navigate("/planejamento")}
-        >
-          <Routes>
-            <Route
-              path="/saude-financeira"
-              element={
-                <FeatureGate data={data} feature="financialHealth">
-                  <Suspense fallback={<LoadingSkeleton />}>
-                    <FinancialHealthPage {...common} onNew={newTransaction} />
-                  </Suspense>
-                </FeatureGate>
-              }
-            />
-            <Route path="/" element={<BudgetPage {...common} />} />
-            <Route
-              path="/enviar"
-              element={<EnviarPage data={data} refresh={refresh} />}
-            />
-            <Route path="/entrar" element={<Navigate to="/" replace />} />
-            <Route path="/cadastro" element={<Navigate to="/" replace />} />
-            <Route
-              path="/painel"
-              element={
-                <Dashboard
-                  {...common}
-                  onNew={newTransaction}
-                  onEdit={edit}
-                  onNotifications={() => navigate("/planejamento")}
-                />
-              }
-            />
-            <Route
-              path="/transacoes"
-              element={
-                <TransactionsPage
-                  {...common}
-                  search={search}
-                  setSearch={setSearch}
-                  onEdit={edit}
-                  onNew={newTransaction}
-                />
-              }
-            />
-            <Route
-              path="/contas"
-              element={
-                <AccountsPage
-                  data={data}
-                  onEdit={(item) => setEditor({ kind: "account", item })}
-                />
-              }
-            />
-            <Route
-              path="/cartoes"
-              element={
-                <CardsPage
-                  refresh={refresh}
-                  data={data}
-                  onEdit={(item) => setEditor({ kind: "card", item })}
-                  onBenefit={(item, type) =>
-                    setEditor({ kind: "benefit", item, type })
-                  }
-                />
-              }
-            />
-            <Route
-              path="/faturas"
-              element={<InvoicesPage {...common} onPay={pay} onEdit={edit} />}
-            />
-            <Route
-              path="/planejamento"
-              element={
-                <FeatureGate data={data} feature="planning">
-                  <PlanningPage
-                    {...common}
-                    onNew={newTransaction}
-                    onEdit={edit}
-                    onPay={pay}
-                    refresh={refresh}
-                  />
-                </FeatureGate>
-              }
-            />
-            <Route
-              path="/calendario"
-              element={
-                <FeatureGate data={data} feature="planning">
-                  <CalendarPage {...common} onEdit={edit} onPay={pay} />
-                </FeatureGate>
-              }
-            />
-            <Route
-              path="/relatorios"
-              element={
-                <FeatureGate data={data} feature="reports">
-                  <ReportsPage {...common} />
-                </FeatureGate>
-              }
-            />
-            <Route path="/plano" element={<PlanPage refresh={refresh} />} />
-            {data.user.role === "ADMIN" && (
-              <Route
-                path="/admin"
-                element={
-                  <Suspense fallback={<LoadingSkeleton />}>
-                    <AdminPage />
-                  </Suspense>
-                }
-              />
-            )}
-            <Route
-              path="/categorias"
-              element={
-                <CategoriesPage
-                  data={data}
-                  onEdit={(item) => setEditor({ kind: "category", item })}
-                  refresh={refresh}
-                />
-              }
-            />
-            <Route
-              path="/configuracoes"
-              element={
-                <SettingsPage
-                  data={data}
-                  theme={theme}
-                  setTheme={setTheme}
-                  onLogout={logout}
-                  refresh={refresh}
-                />
-              }
-            />
-            <Route
-              path="*"
-              element={
-                <EmptyState
-                  text="Página não encontrada."
-                  action={
-                    <Button onClick={() => navigate("/")}>
-                      Voltar ao início
-                    </Button>
-                  }
-                />
-              }
-            />
-          </Routes>
-          {editor && (
-            <Editor
-              key={editor.kind + editor.item?.id}
-              state={editor}
-              data={data}
-              close={() => setEditor(null)}
-              refresh={refresh}
-            />
-          )}
-        </Shell>
-      )}
+        ) : (
+          <SignedApp
+            data={data}
+            month={month}
+            setMonth={setMonth}
+            theme={theme}
+            setTheme={setTheme}
+            refresh={refresh}
+            logout={logout}
+          />
+        )}
+      </Suspense>
     </>
   );
 }

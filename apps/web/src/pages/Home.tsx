@@ -1,41 +1,47 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import {
-  ArrowRight,
-  Bot,
-  Check,
-  CreditCard,
-  HeartPulse,
-  Lock,
-  MessageCircle,
-  PiggyBank,
-  ReceiptText,
-  ShieldCheck,
-  Sparkles,
-  Users,
-} from "lucide-react";
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Link } from "react-router-dom";
+import { ArrowRight, Check, Moon, Sun } from "lucide-react";
 import type { FeatureKey } from "../../../../packages/shared/src/types";
-import { Logo } from "@/components/Shell";
 import { api } from "@/lib/api";
-import { money } from "@/lib/utils";
+import {
+  brl,
+  dayLabel,
+  ESSENTIAL_CENTS,
+  EXTRA_CENTS,
+  GAME_START_CENTS,
+  LIMIT_CENTS,
+  MONTH_TOTAL_CENTS,
+  spentLabel,
+} from "@/lib/home-river/example";
+import type { River } from "@/lib/home-river";
 
+interface HomePlan {
+  id: string;
+  name: string;
+  priceCents: number;
+  monthlyCredits: number;
+  unlimited: boolean;
+  features: FeatureKey[];
+  highlight: boolean;
+}
 interface HomeConfig {
   signupEnabled: boolean;
+  invitesEnabled: boolean;
+  maintenance: string | null;
   signupBonusCredits: number;
   creditCosts: { text: number; receipt: number; statement: number };
-  plans: {
-    id: string;
-    name: string;
-    description: string;
-    priceCents: number;
-    monthlyCredits: number;
-    unlimited: boolean;
-    features: FeatureKey[];
-    highlight: boolean;
-  }[];
+  plans: HomePlan[];
 }
+type ConfigState = HomeConfig | "loading" | "error";
 
-const featureLabels: Record<FeatureKey, string> = {
+const FEATURES: Record<FeatureKey, string> = {
   telegramText: "Lançar gastos por texto no Telegram",
   telegramReceipt: "Ler comprovantes (PIX, boleto, recibo)",
   statementImport: "Importar fatura do cartão por print ou PDF",
@@ -44,367 +50,659 @@ const featureLabels: Record<FeatureKey, string> = {
   reports: "Relatórios",
   planning: "Planejamento e calendário",
 };
-
-const pillars = [
-  {
-    icon: PiggyBank,
-    title: "Orçamento por envelopes",
-    text: "Cada categoria com o seu limite do mês. Vocês veem na hora quanto ainda cabe.",
-  },
-  {
-    icon: CreditCard,
-    title: "Cartões e faturas",
-    text: "Parcelas, fechamento e vencimento de cada cartão, sem susto no fim do mês.",
-  },
-  {
-    icon: MessageCircle,
-    title: "Lançar pelo Telegram",
-    text: "Mande “mercado 120 no débito” e o gasto entra no app, já categorizado.",
-  },
-  {
-    icon: HeartPulse,
-    title: "Saúde financeira",
-    text: "Reserva de emergência, metas do casal e um plano para chegar lá.",
-  },
+const MESSAGES: [text: string, name: string, cents: number][] = [
+  ["mercado 312 no débito", "Mercado", 31200],
+  ["tênis 489 no crédito", "Tênis", 48900],
+  ["jantar 236 no pix", "Jantar", 23600],
+  ["presente 280 no pix", "Presente", 28000],
 ];
+const EXTRAS: [name: string, cents: number, size: number][] = [
+  ["Compras", 76970, 27],
+  ["Restaurantes", 63380, 24],
+  ["Presentes", 42000, 20],
+  ["Lazer", 27400, 17],
+];
+const LIMIT_TEXT = "limite do mês R$ 4.600";
 
-/** Página pública de apresentação. Quem já entrou vai direto para o app. */
-export function HomePage() {
-  const [config, setConfig] = useState<HomeConfig | null>(null);
-  useEffect(() => {
-    api<HomeConfig>("/public/config")
-      .then(setConfig)
-      .catch(() => {});
-  }, []);
-  const signup = config?.signupEnabled !== false;
-  const cta = signup ? "/cadastro" : "/entrar";
-  const ctaLabel = signup ? "Criar conta grátis" : "Entrar";
+/** Pouca altura (celular deitado, zoom alto) também usa a versão parada. */
+const CALM = "(prefers-reduced-motion: reduce), (max-height: 479px)";
+const useMedia = (query: string) =>
+  useSyncExternalStore(
+    (done) => {
+      const m = window.matchMedia(query);
+      m.addEventListener("change", done);
+      return () => m.removeEventListener("change", done);
+    },
+    () => window.matchMedia(query).matches,
+  );
 
+function Brand() {
   return (
-    <div className="home">
-      <header className="home-header">
-        <div className="home-wrap home-header-inner">
-          <Link to="/" aria-label="Coflu, início">
-            <Logo />
-          </Link>
-          <nav aria-label="Seções" className="home-nav">
-            <a href="#funcoes">Funções</a>
-            <a href="#telegram">Telegram</a>
-            <a href="#casal">Para o casal</a>
-            <a href="#planos">Planos</a>
-          </nav>
-          <div className="home-header-actions">
-            <Link to="/entrar" className="home-btn ghost">
-              Entrar
+    <>
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <path className="h-leaf" d="M3 28C1 13 10 7 15 10L3 28Z" />
+        <path className="h-drop" d="M7 28C9 8 20 5 29 3c-1 16-7 24-22 25Z" />
+        <path className="h-vein" d="M7 28 26 7" />
+      </svg>
+      Coflu
+    </>
+  );
+}
+
+export function HomePage({
+  theme,
+  setTheme,
+}: {
+  theme: string;
+  setTheme: (theme: string) => void;
+}) {
+  const root = useRef<HTMLDivElement>(null),
+    holder = useRef<HTMLDivElement>(null),
+    header = useRef<HTMLElement>(null),
+    game = useRef<HTMLParagraphElement>(null),
+    messages = useRef<HTMLDivElement>(null),
+    river = useRef<River | null>(null),
+    anchor = useRef<{ id: string; at: number } | null>(null);
+  const calm = useMedia(CALM),
+    plain = useMedia("(forced-colors: active)"),
+    [fallback, setFallback] = useState(false),
+    still = calm || plain || fallback;
+
+  // a água entra depois do texto, em arquivo separado
+  useEffect(() => {
+    if (plain) return;
+    let gone = false,
+      mine: River | null = null;
+    const begin = () =>
+      import("@/lib/home-river").then(
+        ({ startRiver }) => {
+          if (gone || !root.current || !holder.current) return;
+          mine = startRiver(root.current, holder.current, {
+            still,
+            onFallback: () => {
+              anchor.current = whereAmI(root.current!);
+              setFallback(true);
+            },
+          });
+          river.current = mine;
+          mine.setGame(totalNow.current);
+        },
+        () => !gone && setFallback(true),
+      );
+    const frame = requestAnimationFrame(() => setTimeout(begin, 0));
+    return () => {
+      gone = true;
+      cancelAnimationFrame(frame);
+      mine?.destroy();
+      river.current = null;
+    };
+  }, [still, plain]);
+  // a versão parada é mais curta: continua na mesma parte da história
+  useLayoutEffect(() => {
+    const from = anchor.current;
+    anchor.current = null;
+    if (!from) return;
+    const el = document.querySelector(`[data-scene="${from.id}"]`);
+    if (!el) return;
+    const b = el.getBoundingClientRect();
+    window.scrollTo({
+      top: window.scrollY + b.top + b.height * from.at - innerHeight / 2,
+      behavior: "instant",
+    });
+  }, [still]);
+  useEffect(() => river.current?.recolor(), [theme]);
+
+  // cabeçalho sai ao descer e volta ao subir
+  useEffect(() => {
+    let last = window.scrollY;
+    const move = () => {
+      const y = window.scrollY,
+        el = header.current;
+      if (!el || Math.abs(y - last) < 6) return;
+      el.classList.toggle("is-away", y > last && y > 120);
+      el.classList.toggle("is-solid", y > 40);
+      last = y;
+    };
+    addEventListener("scroll", move, { passive: true });
+    return () => removeEventListener("scroll", move);
+  }, []);
+  useLayoutEffect(() => {
+    const id = decodeURIComponent(location.hash.slice(1)),
+      go = () =>
+        document.getElementById(id)?.scrollIntoView({ behavior: "instant" });
+    let gone = false;
+    if (id) {
+      go();
+      const at = window.scrollY;
+      // a fonte muda a altura do texto acima: acerta o lugar se ninguém rolou
+      void document.fonts?.ready.then(
+        () => !gone && Math.abs(window.scrollY - at) < 4 && go(),
+      );
+    }
+    return () => {
+      gone = true;
+      window.scrollTo({ top: 0, behavior: "instant" });
+    };
+  }, []);
+
+  const [config, setConfig] = useState<ConfigState>("loading");
+  const load = useCallback(() => {
+    setConfig("loading");
+    api<HomeConfig>("/public/config").then(setConfig, () => setConfig("error"));
+  }, []);
+  useEffect(load, [load]);
+  const info = typeof config === "string" ? null : config,
+    open = info?.signupEnabled !== false;
+
+  // mensagens de exemplo: o texto responde na hora, o nível quando a gota cai
+  const [sent, setSent] = useState<number[]>([]),
+    [undone, setUndone] = useState(false),
+    total = sent.reduce((sum, i) => sum + MESSAGES[i][2], GAME_START_CENTS),
+    totalNow = useRef(total),
+    left = LIMIT_CENTS - total,
+    latest = sent.length ? MESSAGES[sent[sent.length - 1]][1] : "";
+  function change(next: number[], back: boolean) {
+    totalNow.current = next.reduce(
+      (sum, i) => sum + MESSAGES[i][2],
+      GAME_START_CENTS,
+    );
+    setSent(next);
+    setUndone(back);
+  }
+  function settle(back = false) {
+    if (river.current) river.current.setGame(totalNow.current, back);
+    else if (game.current) game.current.textContent = brl(totalNow.current);
+  }
+  function send(i: number, button: HTMLElement) {
+    if (sent.includes(i)) return;
+    change([...sent, i], false);
+    if (river.current) river.current.drop(button, () => settle());
+    else settle();
+  }
+  function undo() {
+    const last = sent[sent.length - 1];
+    if (last === undefined) return;
+    change(sent.slice(0, -1), true);
+    settle(true);
+    // o botão some quando não há o que desfazer: o foco volta para a mensagem
+    if (sent.length === 1)
+      requestAnimationFrame(() =>
+        messages.current?.querySelectorAll("button")[last]?.focus(),
+      );
+  }
+
+  const start = (
+    <Link className="h-button" to={open ? "/cadastro" : "/entrar"}>
+      {open ? "Criar conta grátis" : "Entrar"} <ArrowRight aria-hidden />
+    </Link>
+  );
+  return (
+    <div className={"home" + (still ? " is-still" : "")} ref={root}>
+      <div className="h-water" ref={holder} aria-hidden="true" />
+      <header className="h-header" ref={header}>
+        <a className="h-brand" href="#inicio" aria-label="Coflu, início">
+          <Brand />
+        </a>
+        <nav aria-label="Seções">
+          <a href="#funcoes">Funções</a>
+          <a href="#telegram">Telegram</a>
+          <a href="#casal">Para o casal</a>
+          <a href="#planos">Planos</a>
+        </nav>
+        <div className="h-actions">
+          <button
+            type="button"
+            className="h-theme"
+            aria-label={
+              theme === "light" ? "Usar tema escuro" : "Usar tema claro"
+            }
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          >
+            {theme === "light" ? <Moon aria-hidden /> : <Sun aria-hidden />}
+          </button>
+          <Link to="/entrar">Entrar</Link>
+          {open && (
+            <Link className="h-create" to="/cadastro">
+              Criar conta
             </Link>
-            {signup && (
-              <Link to="/cadastro" className="home-btn primary">
-                Criar conta
-              </Link>
-            )}
-          </div>
+          )}
         </div>
       </header>
-
       <main>
-        <section className="home-hero">
-          <div className="home-wrap home-hero-grid">
-            <div className="home-hero-copy">
-              <span className="home-eyebrow">Finanças a dois</span>
-              <h1>
-                O dinheiro da casa,
-                <br />
-                <em>organizado a dois.</em>
-              </h1>
-              <p>
-                Orçamento, cartões e metas do casal num só lugar. Lance um gasto
-                mandando uma mensagem no Telegram e deixe o resto com o Coflu.
-              </p>
-              <div className="home-hero-actions">
-                <Link to={cta} className="home-btn primary large">
-                  {ctaLabel} <ArrowRight size={18} />
-                </Link>
-                <a href="#funcoes" className="home-btn outline large">
-                  Ver como funciona
-                </a>
-              </div>
-              {signup && !!config?.signupBonusCredits && (
-                <p className="home-hero-note">
-                  <Sparkles size={15} /> Ganhe {config.signupBonusCredits}{" "}
-                  créditos de IA ao criar a conta.
-                </p>
-              )}
-            </div>
-            <PhoneMock />
+        <section className="h-opening" id="inicio" data-scene="abertura">
+          <h1 data-g="letra">
+            Dois jeitos
+            <br />
+            de gastar.
+            <br />
+            Um rio só.
+          </h1>
+          <span className="h-who is-you" data-g="linha">
+            você
+          </span>
+          <span className="h-who is-pair" data-g="linha">
+            seu par
+          </span>
+          <div className="h-begin">
+            <p className="h-text" data-g="palavra">
+              O Coflu junta os gastos do casal e mostra se o mês cabe no que
+              vocês combinaram.
+            </p>
+            {start}
+            <p className="h-note" role="status">
+              {info?.maintenance ||
+                (!open
+                  ? "Os cadastros estão fechados no momento."
+                  : info?.signupBonusCredits
+                    ? `Ganhe ${info.signupBonusCredits} créditos de IA ao criar a conta.`
+                    : "")}
+            </p>
           </div>
         </section>
 
-        <section className="home-section" id="funcoes">
-          <div className="home-wrap">
-            <h2 className="home-title">
-              Tudo o que o dinheiro da casa precisa
+        <section
+          className="h-month"
+          data-scene="mes"
+          aria-label="Um mês de exemplo"
+        >
+          <div className="h-stage" data-stage>
+            <p className="h-limit" data-g="linha" data-m="antes">
+              {LIMIT_TEXT}
+            </p>
+            <h2 className="h-big" data-g="letra" data-m="afunda">
+              Todo mês começa calmo.
             </h2>
-            <div className="home-pillars">
-              {pillars.map(({ icon: Icon, title, text }) => (
-                <article key={title} className="home-pillar">
-                  <Icon size={22} />
-                  <h3>{title}</h3>
-                  <p>{text}</p>
-                </article>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <section className="home-band dark" id="telegram">
-          <div className="home-wrap home-split">
-            <div>
-              <span className="home-eyebrow">Lançamento rápido</span>
-              <h2 className="home-title">
-                Mande uma mensagem.
-                <br />O Coflu lança.
-              </h2>
-              <p className="home-lead">
-                Nada de abrir planilha na fila do mercado. Escreva do seu jeito,
-                mande o print do comprovante ou a fatura do cartão, e confira
-                antes de salvar.
+            <p className="h-chaos" data-g="letra" data-m="boia" data-accent="1">
+              Um caos.
+            </p>
+            <p className="h-over" data-g="palavra" data-m="depois">
+              {brl(MONTH_TOTAL_CENTS - LIMIT_CENTS)} acima do que vocês
+              combinaram.
+            </p>
+            <div className="h-count">
+              <p className="h-day" data-g="num" data-num="day">
+                {dayLabel(24)}
               </p>
-              <div className="home-chips">
-                <span>Texto</span>
-                <span>Comprovante PIX</span>
-                <span>Boleto</span>
-                <span>Print da fatura</span>
-                <span>PDF</span>
-              </div>
-              <Link to={cta} className="home-btn primary">
-                {ctaLabel}
-              </Link>
-            </div>
-            <ChatMock />
-          </div>
-        </section>
-
-        <section className="home-section" id="casal">
-          <div className="home-wrap">
-            <div className="home-section-head">
-              <h2 className="home-title">
-                Feito para quem
-                <br />
-                divide as contas
-              </h2>
-              <p>Cada um com o seu login, a mesma casa e os mesmos números.</p>
-            </div>
-            <div className="home-feature-panel">
-              <div className="home-feature-art" aria-hidden>
-                <div className="home-people">
-                  <span className="a">V</span>
-                  <span className="b">P</span>
-                </div>
-                <div className="home-split-bars">
-                  <div>
-                    <small>Você</small>
-                    <i style={{ width: "58%" }} />
-                  </div>
-                  <div>
-                    <small>Parceiro(a)</small>
-                    <i style={{ width: "42%" }} />
-                  </div>
-                  <div>
-                    <small>Casa</small>
-                    <i style={{ width: "76%" }} />
-                  </div>
-                </div>
-              </div>
-              <div className="home-feature-cards">
-                <article>
-                  <Users size={20} />
-                  <h3>Convite em um link</h3>
-                  <p>
-                    Crie a casa e mande o convite. Em um minuto os dois estão
-                    dentro.
-                  </p>
-                </article>
-                <article>
-                  <ReceiptText size={20} />
-                  <h3>Quem gastou o quê</h3>
-                  <p>
-                    Cada gasto é seu, do(a) parceiro(a) ou da casa. Sem conta de
-                    padaria.
-                  </p>
-                </article>
-                <article>
-                  <ShieldCheck size={20} />
-                  <h3>Seus dados, só seus</h3>
-                  <p>
-                    Nada de senha de banco. Vocês lançam o que querem
-                    acompanhar.
-                  </p>
-                </article>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="home-band green" id="planos">
-          <div className="home-wrap">
-            <div className="home-section-head">
-              <h2 className="home-title">
-                Comece grátis. Cresça quando quiser.
-              </h2>
-              <p>
-                A IA funciona com créditos: um gasto por texto custa{" "}
-                {config?.creditCosts.text ?? 1} crédito.
+              <p className="h-value" data-g="num" data-num="month">
+                {brl(MONTH_TOTAL_CENTS)}
+              </p>
+              <p className="h-spent" data-g="num" data-num="spent">
+                {spentLabel(24)}
               </p>
             </div>
-            {config?.plans.length ? (
-              <div className="home-plans">
-                {config.plans.map((p) => (
-                  <article
-                    key={p.id}
-                    className={"home-plan" + (p.highlight ? " highlight" : "")}
+          </div>
+        </section>
+
+        <section
+          className="h-split"
+          data-scene="abre"
+          aria-label="Essencial e supérfluo, em um exemplo"
+        >
+          <div className="h-stage" data-stage>
+            <h2 className="h-big" data-g="letra">
+              De perto, são duas águas.
+            </h2>
+            <div className="h-side is-essential">
+              <p className="h-example" data-g="linha">
+                Mês de exemplo
+              </p>
+              <h3 data-g="linha">Essencial</h3>
+              <p className="h-sum" data-g="num" data-num="essential">
+                {brl(ESSENTIAL_CENTS)}
+              </p>
+              <p className="h-text" data-g="palavra">
+                Sustenta a casa.
+              </p>
+            </div>
+            <div className="h-side is-extra" data-m="espuma">
+              <ul>
+                {EXTRAS.map(([name, cents, size]) => (
+                  <li key={name} className={"h-size-" + size} data-g="palavra">
+                    {name} <span>{brl(cents)}</span>
+                  </li>
+                ))}
+              </ul>
+              <h3 data-g="linha">Supérfluo</h3>
+              <p className="h-sum" data-g="num" data-num="extra">
+                {brl(EXTRA_CENTS)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="h-features" data-scene="funcoes">
+          <div className="h-head" id="funcoes">
+            <h2 className="h-big">Margens para o mês caber.</h2>
+          </div>
+          <article data-item>
+            <h3>Limite por categoria</h3>
+            <p>
+              Vocês combinam quanto cabe em cada coisa. O Coflu mostra quanto
+              ainda sobra.
+            </p>
+            <p className="h-proof">
+              Exemplo: Mercado, <b>R$ 290,80</b> livres de R$ 1.100
+            </p>
+          </article>
+          <article data-item>
+            <h3>Cartões e faturas</h3>
+            <p>
+              Parcelas, fechamento e vencimento de cada cartão, antes de a conta
+              chegar.
+            </p>
+            <p className="h-proof">
+              Exemplo: cartão da casa vence dia&nbsp;<b>10</b>
+            </p>
+          </article>
+          <article data-item>
+            <h3>Gasto rápido</h3>
+            <p>Valor, categoria, anotar. Errou? Toque em Desfazer.</p>
+            <p className="h-proof">
+              Exemplo: padaria, <b>R$ 18,90</b>. Anotado.
+            </p>
+          </article>
+          <article data-item>
+            <h3>Saúde financeira</h3>
+            <p>
+              Reserva de emergência, metas dos dois e um plano para chegar lá.
+            </p>
+            <p className="h-proof">
+              Exemplo: <b>2 de 6</b> meses guardados
+            </p>
+          </article>
+        </section>
+
+        <section
+          className="h-telegram"
+          id="telegram"
+          data-scene="telegram"
+          aria-label="Anotar pelo Telegram"
+        >
+          <div className="h-stage" data-stage>
+            <div className="h-phase is-game" data-part="fa" data-m="fa">
+              <h2 className="h-big" data-g="letra">
+                Anotar é uma gota.
+              </h2>
+              <p className="h-text" data-g="palavra">
+                Mande do seu jeito no Telegram. Comprovante e fatura também.
+                Toque para testar:
+              </p>
+              <p className="h-limit" data-g="linha">
+                {LIMIT_TEXT}
+              </p>
+              <div
+                className="h-messages"
+                role="group"
+                aria-label="Mensagens de exemplo"
+                ref={messages}
+                data-fade
+              >
+                {MESSAGES.map(([text], i) => (
+                  <button
+                    key={text}
+                    type="button"
+                    aria-disabled={sent.includes(i)}
+                    onClick={(e) => send(i, e.currentTarget)}
                   >
-                    {p.highlight && (
-                      <span className="home-plan-tag">Mais completo</span>
-                    )}
-                    <h3>{p.name}</h3>
-                    <p className="home-plan-price">
-                      {p.priceCents ? money(p.priceCents) : "R$ 0"}
-                      <small>/mês</small>
-                    </p>
-                    <p className="home-plan-desc">{p.description}</p>
-                    <p className="home-plan-credits">
-                      <Bot size={16} />
-                      {p.unlimited
-                        ? "IA ilimitada"
-                        : p.monthlyCredits
-                          ? p.monthlyCredits + " créditos por mês"
-                          : (config.signupBonusCredits || 0) +
-                            " créditos de boas-vindas"}
-                    </p>
-                    <ul>
-                      {(Object.keys(featureLabels) as FeatureKey[]).map((f) => {
-                        const on = p.features.includes(f);
-                        return (
-                          <li key={f} className={on ? "" : "off"}>
-                            {on ? <Check size={15} /> : <Lock size={14} />}
-                            {featureLabels[f]}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                    {signup && (
-                      <Link
-                        to="/cadastro"
-                        className={"home-btn" + (p.highlight ? " primary" : "")}
-                      >
-                        {p.priceCents
-                          ? "Criar conta e assinar"
-                          : "Começar grátis"}
-                      </Link>
-                    )}
-                  </article>
+                    {text}
+                  </button>
                 ))}
               </div>
-            ) : (
-              <p className="home-lead">Carregando planos…</p>
-            )}
+              <div className="h-answer">
+                <p className="h-label" data-g="linha">
+                  Mês de exemplo
+                </p>
+                <p className="h-value" data-g="num" data-num="game" ref={game}>
+                  {brl(GAME_START_CENTS)}
+                </p>
+                <div data-fade>
+                  <output aria-live="polite">
+                    {undone
+                      ? "Desfeito. "
+                      : latest
+                        ? `Lançado. ${latest}. `
+                        : ""}
+                    {left >= 0
+                      ? `Ainda cabem ${brl(left)}.`
+                      : `Passou ${brl(-left)} do limite.`}
+                  </output>
+                  <button
+                    type="button"
+                    className="h-undo"
+                    disabled={!sent.length}
+                    onClick={undo}
+                  >
+                    Desfazer
+                  </button>
+                </div>
+              </div>
+              <div className="h-bubbles" data-bubbles aria-hidden="true" />
+            </div>
+            <div className="h-phase is-calm" data-part="fb">
+              <p className="h-well" data-g="letra" data-m="bem" data-accent="1">
+                Indo bem.
+              </p>
+              <p className="h-text" data-g="palavra" data-m="fb">
+                Quando os dois veem o nível, dá tempo de segurar.
+              </p>
+            </div>
           </div>
         </section>
 
-        <section className="home-closing">
-          <div className="home-wrap">
-            <h2>
-              Com o Coflu, dinheiro a dois fica
-              <br />
-              <em>descomplicado.</em>
+        <section className="h-couple" data-scene="casal">
+          <div className="h-ours" id="casal">
+            <h2 className="h-big" data-g="letra">
+              Dois logins.
+              <br />A mesma casa.
             </h2>
-            <Link to={cta} className="home-btn primary large">
-              {ctaLabel} <ArrowRight size={18} />
-            </Link>
+            <p className="h-text" data-g="palavra">
+              Cada gasto é seu, do seu par ou da casa. Os dois olham os mesmos
+              números.
+            </p>
           </div>
+          <div className="h-theirs">
+            {info?.invitesEnabled !== false && (
+              <div>
+                <h3 data-g="palavra">O convite é um link</h3>
+                <p className="h-text" data-g="palavra">
+                  Crie a casa e mande o link. Quando a outra pessoa entra, está
+                  tudo lá.
+                </p>
+              </div>
+            )}
+            <div>
+              <h3 data-g="palavra">Sem senha de banco</h3>
+              <p className="h-text" data-g="palavra">
+                Vocês lançam só o que querem acompanhar.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="h-pricing" data-scene="planos">
+          <div className="h-head" id="planos">
+            <h2 className="h-big">Comece grátis.</h2>
+            <p className="h-text">
+              Organizar o mês não gasta crédito. Créditos são para a IA ler suas
+              mensagens, comprovantes e faturas.
+            </p>
+          </div>
+          <Plans config={config} retry={load} />
+        </section>
+
+        <section className="h-end" data-scene="fim">
+          <h2 data-g="letra" data-m="fim">
+            O mês cabe
+            <br />
+            nos dois.
+          </h2>
+          {start}
         </section>
       </main>
-
-      <footer className="home-footer">
-        <div className="home-wrap home-footer-inner">
-          <Logo />
-          <p>Finanças do casal em um só lugar.</p>
-          <nav aria-label="Rodapé">
-            <Link to="/entrar">Entrar</Link>
-            {signup && <Link to="/cadastro">Criar conta</Link>}
-            <a href="#planos">Planos</a>
-          </nav>
-          <small>© {new Date().getFullYear()} Coflu</small>
-        </div>
+      <footer className="h-footer">
+        <span>Coflu. Finanças do casal em um só lugar.</span>
+        <Link to="/entrar">Entrar</Link>
+        {open && <Link to="/cadastro">Criar conta</Link>}
+        <a href="#planos">Planos</a>
+        <small>Os gastos e valores mostrados aqui são de exemplo.</small>
       </footer>
     </div>
   );
 }
 
-function PhoneMock() {
-  const envelopes = [
-    ["Mercado", 72, "R$ 864 de R$ 1.200"],
-    ["Casa", 45, "R$ 540 de R$ 1.200"],
-    ["Lazer", 91, "R$ 364 de R$ 400"],
-  ] as const;
-  return (
-    <div className="home-phone" aria-hidden>
-      <div className="home-phone-screen">
-        <div className="home-phone-top">
-          <small>
-            Orçamento de{" "}
-            {new Date().toLocaleDateString("pt-BR", { month: "long" })}
-          </small>
-          <strong>R$ 1.732 livres</strong>
-        </div>
-        {envelopes.map(([name, pct, label]) => (
-          <div key={name} className="home-envelope">
-            <div>
-              <span>{name}</span>
-              <small>{label}</small>
-            </div>
-            <i>
-              <b
-                style={{ width: pct + "%" }}
-                className={pct > 85 ? "warn" : ""}
-              />
-            </i>
-          </div>
-        ))}
-        <div className="home-phone-toast">
-          <MessageCircle size={15} /> Mercado R$ 120,00 lançado pelo Telegram
-        </div>
-      </div>
-    </div>
-  );
+/** Em que ponto da história a pessoa está, no meio da tela. */
+function whereAmI(root: HTMLElement) {
+  for (const el of root.querySelectorAll<HTMLElement>("[data-scene]")) {
+    const b = el.getBoundingClientRect(),
+      at = (innerHeight / 2 - b.top) / b.height;
+    if (at >= 0 && at <= 1) return { id: el.dataset.scene!, at };
+  }
+  return null;
 }
 
-function ChatMock() {
+const contains = (all: FeatureKey[], some: FeatureKey[]) =>
+  some.every((f) => all.includes(f));
+
+function Plans({ config, retry }: { config: ConfigState; retry: () => void }) {
+  const list = useRef<HTMLDivElement>(null),
+    [seen, setSeen] = useState(false),
+    ready = typeof config !== "string" && config.plans.length > 0;
+  // os vasos enchem quando a pessoa chega
+  useEffect(() => {
+    if (!ready || !list.current) return;
+    const watch = new IntersectionObserver(
+      ([e]) => {
+        if (!e.isIntersecting) return;
+        setSeen(true);
+        watch.disconnect();
+      },
+      { rootMargin: "0px 0px -12% 0px" },
+    );
+    watch.observe(list.current);
+    return () => watch.disconnect();
+  }, [ready]);
+
+  if (config === "loading")
+    return (
+      <div className="h-plans" aria-busy="true">
+        <p className="sr-only" role="status">
+          Carregando planos
+        </p>
+        <div className="h-plan-wait" />
+        <div className="h-plan-wait" />
+        <div className="h-plan-wait" />
+      </div>
+    );
+  if (config === "error")
+    return (
+      <div className="h-plans-note" role="alert">
+        <p>Os planos não carregaram. Sua conta grátis não depende disso.</p>
+        <button type="button" className="h-button is-outline" onClick={retry}>
+          Tentar de novo
+        </button>
+      </div>
+    );
+  if (!config.plans.length)
+    return (
+      <div className="h-plans-note" role="status">
+        <p>
+          Nenhum plano aberto agora. O app continua valendo para quem já tem
+          conta.
+        </p>
+        <Link className="h-button is-outline" to="/entrar">
+          Entrar
+        </Link>
+      </div>
+    );
+  const { plans, signupBonusCredits: bonus, creditCosts: cost } = config,
+    credits = (p: HomePlan) => p.monthlyCredits || (p.priceCents ? 0 : bonus),
+    most = Math.max(
+      1,
+      ...plans.filter((p) => !p.unlimited).map((p) => credits(p)),
+    );
   return (
-    <div className="home-chat" aria-hidden>
-      <div className="home-chat-head">
-        <span className="home-chat-avatar">
-          <Bot size={18} />
-        </span>
-        <div>
-          <strong>Coflu</strong>
-          <small>bot no Telegram</small>
-        </div>
+    <>
+      <div className={"h-plans" + (seen ? " is-seen" : "")} ref={list}>
+        {plans.map((p, i) => {
+          const before = plans[i - 1],
+            // só diz "tudo do anterior" quando os dados confirmam
+            grows =
+              !!before &&
+              p.features.length > before.features.length &&
+              contains(p.features, before.features),
+            list = grows
+              ? p.features.filter((f) => !before.features.includes(f))
+              : p.features,
+            level = p.unlimited
+              ? 1
+              : credits(p)
+                ? Math.max(0.05, (credits(p) / most) * 0.86)
+                : 0;
+          return (
+            <article className="h-plan" key={p.id}>
+              <div>
+                <h3>{p.name}</h3>
+                <p className="h-price">
+                  {p.priceCents ? brl(p.priceCents) : "R$ 0"}
+                  <small> por mês</small>
+                </p>
+                <p className="h-credits">
+                  {p.unlimited
+                    ? "IA sem limite de créditos"
+                    : p.monthlyCredits
+                      ? `${p.monthlyCredits} créditos por mês`
+                      : credits(p)
+                        ? `${bonus} créditos para começar`
+                        : "Sem créditos de IA inclusos"}
+                </p>
+              </div>
+              <div
+                className={"h-vase" + (p.unlimited ? " is-over" : "")}
+                aria-hidden="true"
+              >
+                <svg viewBox="0 0 74 170" preserveAspectRatio="none">
+                  <g
+                    style={{
+                      transform: seen
+                        ? `translateY(${(1 - level) * 100}%)`
+                        : undefined,
+                    }}
+                  >
+                    <path d="M-20 4q9-8 18 0t18 0t18 0t18 0t18 0t18 0V180H-20z" />
+                  </g>
+                </svg>
+              </div>
+              <ul>
+                {grows && (
+                  <li>
+                    <b>Tudo do {before.name}, e mais:</b>
+                  </li>
+                )}
+                {list.map((f) => (
+                  <li key={f}>
+                    <Check aria-hidden /> {FEATURES[f]}
+                  </li>
+                ))}
+              </ul>
+              <Link
+                className={"h-button" + (p.highlight ? "" : " is-outline")}
+                to={config.signupEnabled ? "/cadastro" : "/entrar"}
+              >
+                {!config.signupEnabled
+                  ? "Entrar"
+                  : p.priceCents
+                    ? "Criar conta"
+                    : "Começar grátis"}
+              </Link>
+            </article>
+          );
+        })}
       </div>
-      <div className="home-chat-body">
-        <p className="me">mercado 120 no débito</p>
-        <div className="bot">
-          <strong>Confere?</strong>
-          <span>Mercado · R$ 120,00</span>
-          <span>Conta corrente · hoje</span>
-          <div className="home-chat-buttons">
-            <span>Salvar</span>
-            <span>Corrigir</span>
-          </div>
-        </div>
-        <p className="me">✓ Salvar</p>
-        <p className="bot short">Lançado. Ainda cabem R$ 336 em Mercado.</p>
-      </div>
-    </div>
+      <p className="h-cost">
+        Uma mensagem gasta {cost.text}, um comprovante {cost.receipt} e uma
+        fatura {cost.statement}. Para um plano pago, crie a conta e peça dentro
+        do app.
+      </p>
+    </>
   );
 }

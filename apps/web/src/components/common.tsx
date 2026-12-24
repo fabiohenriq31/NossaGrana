@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { money, monthLabel } from "@/lib/utils";
 import { Button } from "./ui/button";
+export { LoadingSkeleton } from "./LoadingSkeleton";
 const icons: Record<string, typeof Home> = {
   home: Home,
   food: ShoppingCart,
@@ -105,19 +106,6 @@ export function EmptyState({
       <Inbox size={30} />
       <p>{text}</p>
       {action}
-    </div>
-  );
-}
-export function LoadingSkeleton() {
-  return (
-    <div
-      className="loading-grid"
-      aria-label="Carregando nossas finanças"
-      role="status"
-    >
-      {Array.from({ length: 10 }, (_, i) => (
-        <div key={i} className="skeleton" />
-      ))}
     </div>
   );
 }
