@@ -1,5 +1,28 @@
 import { z } from "zod";
 
+export const AUTO_ACCOUNT_ID_PREFIX = "auto-account-";
+
+export function isAutoAccount(account: { id: string }): boolean {
+  return account.id.startsWith(AUTO_ACCOUNT_ID_PREFIX);
+}
+
+/**
+ * Conta automática criada pelo gasto rápido sem saldo inicial informado:
+ * enquanto `initialBalance === 0` e `balance < 0`, mostra os gastos anotados
+ * sem parecer dívida e fica fora das somas de saldo.
+ */
+export function isUninformedBalanceAccount(account: {
+  id: string;
+  initialBalance: number;
+  balance: number;
+}): boolean {
+  return (
+    isAutoAccount(account) &&
+    account.initialBalance === 0 &&
+    account.balance < 0
+  );
+}
+
 export const quickPaymentMethod = z.enum(
   ["CREDITO", "DEBITO", "PIX", "DINHEIRO"],
   {
@@ -46,6 +69,10 @@ export const quickExpenseInput = z
       .string({ invalid_type_error: "Descrição inválida." })
       .trim()
       .max(160, "A descrição pode ter no máximo 160 caracteres.")
+      .refine(
+        (s) => s.length === 0 || s.length >= 2,
+        "Informe uma descrição com pelo menos 2 caracteres.",
+      )
       .nullish(),
     paymentMethod: quickPaymentMethod,
     cardId: z
@@ -111,6 +138,8 @@ export interface QuickExpenseCategoryOption {
 export interface QuickExpenseMonthSummary {
   spent: number;
   budget: number | null;
+  spentInLimits: number;
+  outsideLimits: number;
 }
 
 export interface QuickExpenseOptionsResponse {
@@ -133,12 +162,20 @@ export interface QuickExpenseResponse {
   description: string;
   date: string;
   repeated: boolean;
+  differs: boolean;
+  paymentMethod: QuickPaymentMethod;
   account: { id: string; name: string } | null;
+  card: { id: string; name: string } | null;
+  owner: string;
+  installments: number;
   category: QuickExpenseCategorySummary;
   month: {
     spent: number;
     budget: number | null;
+    spentInLimits: number;
+    outsideLimits: number;
     previousSpent: number;
+    previousSpentInLimits: number;
   };
 }
 

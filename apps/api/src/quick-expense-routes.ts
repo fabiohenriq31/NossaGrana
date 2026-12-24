@@ -7,9 +7,12 @@ import { RESERVED_PERSON } from "./people";
 import { createTransaction, fail, protectInvoice } from "./service";
 import { isBenefitAccount } from "../../../packages/shared/src/validation";
 import {
+  AUTO_ACCOUNT_ID_PREFIX,
   quickExpenseInput,
+  quickPaymentMethod,
   type DeleteQuickExpenseResponse,
   type QuickExpenseCategoryOption,
+  type QuickExpenseInput,
   type QuickExpenseOptionsResponse,
   type QuickExpenseResponse,
   type QuickPaymentMethod,
@@ -34,7 +37,7 @@ const plain = (s: string) =>
     .toLowerCase()
     .trim();
 
-function normalizeBudget(value: number | null | undefined): number | null {
+function normalizeMonthBudget(value: number | null | undefined): number | null {
   return value != null && value > 0 ? value : null;
 }
 
@@ -70,6 +73,32 @@ async function runWithConflictRetry<T>(
   }
 }
 
+function computeDiffers(
+  v: QuickExpenseInput,
+  saved: {
+    amount: number;
+    date: string;
+    categoryId: string;
+    description: string;
+    paymentMethod: QuickPaymentMethod;
+    cardId: string | null;
+    accountId: string | null;
+    owner: string;
+    installments: number;
+  },
+): boolean {
+  if (v.amount !== saved.amount) return true;
+  if (v.date !== saved.date) return true;
+  if (v.categoryId !== saved.categoryId) return true;
+  if (v.description && v.description !== saved.description) return true;
+  if (v.paymentMethod !== saved.paymentMethod) return true;
+  if (v.cardId && v.cardId !== saved.cardId) return true;
+  if (v.accountId && v.accountId !== saved.accountId) return true;
+  if (v.owner && v.owner !== saved.owner) return true;
+  if (v.installments !== saved.installments) return true;
+  return false;
+}
+
 async function buildQuickExpenseResponse(
   tx: Prisma.TransactionClient,
   householdId: string,
@@ -78,22 +107,35 @@ async function buildQuickExpenseResponse(
     amount: number;
     description: string;
     date: Date;
+    paymentMethod: QuickPaymentMethod;
+    owner: string;
     account: { id: string; name: string } | null;
+    card: { id: string; name: string } | null;
     category: { id: string; name: string; essentiality: string };
-    installmentPurchase: { totalAmount: number; description: string } | null;
+    installmentPurchase: {
+      totalAmount: number;
+      description: string;
+      installments: number;
+    } | null;
   },
   repeated: boolean,
+  differs: boolean,
 ): Promise<QuickExpenseResponse> {
   const dateStr = row.date.toISOString().slice(0, 10);
   const monthKey = dateStr.slice(0, 7);
   const status = await budgetStatus(householdId, monthKey, tx);
   const catRow = status.categories.find((c) => c.id === row.category.id);
   const catSpent = catRow?.spent ?? 0;
-  const catBudget = normalizeBudget(catRow?.budget);
+  // Limite R$ 0 na categoria volta como 0 (estourado), não nulo; nulo só sem limite.
+  const catBudget = catRow?.budget ?? null;
   const catRemaining = catBudget == null ? null : catBudget - catSpent;
   const monthSpent = status.totals.spent;
-  const monthBudget = normalizeBudget(status.totals.budget);
+  const monthBudget = normalizeMonthBudget(status.totals.budget);
+  const spentInLimits = status.totals.spentInBudgeted;
+  const outsideLimits = status.totals.unbudgetedSpent;
   const previousSpent = Math.max(0, monthSpent - row.amount);
+  const previousSpentInLimits =
+    catBudget != null ? Math.max(0, spentInLimits - row.amount) : spentInLimits;
 
   return {
     clientId: row.id,
@@ -101,9 +143,14 @@ async function buildQuickExpenseResponse(
     description: row.installmentPurchase?.description ?? row.description,
     date: dateStr,
     repeated,
+    differs,
+    paymentMethod: row.paymentMethod,
     account: row.account
       ? { id: row.account.id, name: row.account.name }
       : null,
+    card: row.card ? { id: row.card.id, name: row.card.name } : null,
+    owner: row.owner,
+    installments: row.installmentPurchase?.installments ?? 1,
     category: {
       id: row.category.id,
       name: row.category.name,
@@ -115,7 +162,10 @@ async function buildQuickExpenseResponse(
     month: {
       spent: monthSpent,
       budget: monthBudget,
+      spentInLimits,
+      outsideLimits,
       previousSpent,
+      previousSpentInLimits,
     },
   };
 }
@@ -204,16 +254,21 @@ async function resolveAutomaticAccount(
     await tx.bank.create({ data: { id: "outro", name: "Outro" } });
   }
 
-  // ID determinístico garante no banco que dois envios simultâneos não criem contas duplicadas.
-  const autoId = "auto-account-" + householdId;
-  const existingAuto = await tx.account.findUnique({
-    where: { id: autoId },
+  // ID determinístico com prefixo fixo garante unicidade sob concorrência e reconhecimento
+  // de contas automáticas mesmo após arquivar a primeira.
+  const existingAutos = await tx.account.findMany({
+    where: { householdId, id: { startsWith: AUTO_ACCOUNT_ID_PREFIX } },
     select: { id: true },
   });
+  const usedIds = new Set(existingAutos.map((a) => a.id));
+  let autoId = AUTO_ACCOUNT_ID_PREFIX + householdId;
+  for (let n = 2; usedIds.has(autoId); n++) {
+    autoId = `${AUTO_ACCOUNT_ID_PREFIX}${householdId}-${n}`;
+  }
 
   const created = await tx.account.create({
     data: {
-      ...(existingAuto ? {} : { id: autoId }),
+      id: autoId,
       householdId,
       bankId: "outro",
       name: AUTO_ACCOUNT_NAME,
@@ -273,8 +328,12 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
         return cat ? { cat, usage: u } : null;
       })
       .filter(
-        (item): item is { cat: QuickExpenseCategoryOption; usage: (typeof usage)[number] } =>
-          item !== null && plain(item.cat.name) !== "outros",
+        (
+          item,
+        ): item is {
+          cat: QuickExpenseCategoryOption;
+          usage: (typeof usage)[number];
+        } => item !== null && plain(item.cat.name) !== "outros",
       )
       .sort((a, b) => {
         const countDiff = b.usage._count._all - a.usage._count._all;
@@ -312,7 +371,9 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
       topCategories: selected,
       month: {
         spent: status.totals.spent,
-        budget: normalizeBudget(status.totals.budget),
+        budget: normalizeMonthBudget(status.totals.budget),
+        spentInLimits: status.totals.spentInBudgeted,
+        outsideLimits: status.totals.unbudgetedSpent,
       },
     };
     return response;
@@ -331,14 +392,17 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
           householdId: true,
           status: true,
           type: true,
+          paymentMethod: true,
+          owner: true,
           paymentInvoiceId: true,
           amount: true,
           description: true,
           date: true,
           account: { select: { id: true, name: true } },
+          card: { select: { id: true, name: true } },
           category: { select: { id: true, name: true, essentiality: true } },
           installmentPurchase: {
-            select: { totalAmount: true, description: true },
+            select: { totalAmount: true, description: true, installments: true },
           },
         },
       });
@@ -356,16 +420,40 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
             409,
           );
         }
+        const parsedMethod = quickPaymentMethod.safeParse(
+          existing.paymentMethod,
+        );
         if (
           existing.type !== "DESPESA" ||
           existing.paymentInvoiceId ||
-          !existing.category
+          !existing.category ||
+          !parsedMethod.success
         ) {
           fail(
             "Não foi possível registrar este gasto com o identificador informado.",
             409,
           );
         }
+        const savedAmount =
+          existing.installmentPurchase?.totalAmount ?? existing.amount;
+        const savedDescription =
+          existing.installmentPurchase?.description ?? existing.description;
+        const savedDate = existing.date.toISOString().slice(0, 10);
+        const savedInstallments =
+          existing.installmentPurchase?.installments ?? 1;
+
+        const differs = computeDiffers(v, {
+          amount: savedAmount,
+          date: savedDate,
+          categoryId: existing.category.id,
+          description: savedDescription,
+          paymentMethod: parsedMethod.data,
+          cardId: existing.card?.id ?? null,
+          accountId: existing.account?.id ?? null,
+          owner: existing.owner,
+          installments: savedInstallments,
+        });
+
         return buildQuickExpenseResponse(
           tx,
           householdId,
@@ -374,11 +462,15 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
             amount: existing.amount,
             description: existing.description,
             date: existing.date,
+            paymentMethod: parsedMethod.data,
+            owner: existing.owner,
             account: existing.account,
+            card: existing.card,
             category: existing.category,
             installmentPurchase: existing.installmentPurchase,
           },
           true,
+          differs,
         );
       }
 
@@ -389,12 +481,14 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
       if (!category) fail("Categoria não encontrada.", 404);
 
       const cardId = v.cardId || null;
+      let resolvedCard: { id: string; name: string } | null = null;
       if (cardId) {
         const card = await tx.creditCard.findFirst({
           where: { id: cardId, householdId },
-          select: { id: true },
+          select: { id: true, name: true },
         });
         if (!card) fail("Cartão não encontrado.", 404);
+        resolvedCard = card;
       }
 
       let resolvedAccount: { id: string; name: string } | null = null;
@@ -462,13 +556,21 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
           amount: first.amount,
           description: resolvedDescription,
           date: first.date,
+          paymentMethod: v.paymentMethod,
+          owner: first.owner,
           account: resolvedAccount,
+          card: resolvedCard,
           category,
           installmentPurchase:
             v.installments > 1
-              ? { totalAmount: v.amount, description: resolvedDescription }
+              ? {
+                  totalAmount: v.amount,
+                  description: resolvedDescription,
+                  installments: v.installments,
+                }
               : null,
         },
+        false,
         false,
       );
     });
@@ -535,7 +637,9 @@ export async function quickExpenseRoutes(app: FastifyInstance) {
           ok: true,
           month: {
             spent: status.totals.spent,
-            budget: normalizeBudget(status.totals.budget),
+            budget: normalizeMonthBudget(status.totals.budget),
+            spentInLimits: status.totals.spentInBudgeted,
+            outsideLimits: status.totals.unbudgetedSpent,
           },
         };
       });

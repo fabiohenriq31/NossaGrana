@@ -6,6 +6,10 @@ import { randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app";
 import { prisma } from "../apps/api/src/db";
 import { banks, categories as defaultCategories } from "../apps/api/src/reference-data";
+import {
+  AUTO_ACCOUNT_ID_PREFIX,
+  isUninformedBalanceAccount,
+} from "../packages/shared/src/quick-expense";
 
 function todayIso() {
   return new Date().toLocaleDateString("en-CA", {
@@ -28,11 +32,13 @@ test("PostgreSQL: API do gasto rápido (entrega 1A)", async (t) => {
 
   const app = await buildApp();
   const createdHouseholds: string[] = [];
+  let sessionSeq = 1;
 
   async function createHouseholdSession(label: string, withDefaultCategories = true) {
     const id = "qe-" + label + "-" + randomUUID();
     const email = id + "@example.test";
     const password = randomUUID();
+    const remoteAddress = "127.0.1." + sessionSeq++;
     createdHouseholds.push(id);
 
     await prisma.household.create({ data: { id, name: "Casa " + label } });
@@ -57,6 +63,7 @@ test("PostgreSQL: API do gasto rápido (entrega 1A)", async (t) => {
     const loginRes = await app.inject({
       method: "POST",
       url: "/api/auth/login",
+      remoteAddress,
       payload: { email, password },
     });
     assert.equal(loginRes.statusCode, 200);
@@ -125,7 +132,12 @@ test("PostgreSQL: API do gasto rápido (entrega 1A)", async (t) => {
           ["Mercado", "Alimentação", "Restaurantes", "Farmácia", "Combustível"],
         );
         assert.equal(initial.body.topCategories[2].essentiality, "NON_ESSENTIAL");
-        assert.deepEqual(initial.body.month, { spent: 0, budget: null });
+        assert.deepEqual(initial.body.month, {
+          spent: 0,
+          budget: null,
+          spentInLimits: 0,
+          outsideLimits: 0,
+        });
 
         // Cria gastos em "Outros" (deve ser ignorado), "Lazer" (2x), "Saúde" (1x)
         // e um gasto antigo (> 90 dias) em "Moradia" (não deve entrar).
@@ -616,7 +628,12 @@ test("PostgreSQL: API do gasto rápido (entrega 1A)", async (t) => {
         assert.equal(undo1.code, 200, JSON.stringify(undo1.body));
         assert.deepEqual(undo1.body, {
           ok: true,
-          month: { spent: 0, budget: 50000 },
+          month: {
+            spent: 0,
+            budget: 50000,
+            spentInLimits: 0,
+            outsideLimits: 0,
+          },
         });
 
         const txRow = await prisma.transaction.findUniqueOrThrow({
@@ -813,7 +830,12 @@ test("PostgreSQL: API do gasto rápido (entrega 1A)", async (t) => {
         assert.equal(undoInst.code, 200, JSON.stringify(undoInst.body));
         assert.deepEqual(undoInst.body, {
           ok: true,
-          month: { spent: 2000, budget: 3000 },
+          month: {
+            spent: 2000,
+            budget: 3000,
+            spentInLimits: 0,
+            outsideLimits: 2000,
+          },
         });
         const remainingActive = await prisma.transaction.count({
           where: {
@@ -957,6 +979,568 @@ test("PostgreSQL: API do gasto rápido (entrega 1A)", async (t) => {
           where: { id: sharedClientId },
         });
         assert.equal(txB.status, "CONFIRMADA");
+      },
+    );
+
+    await t.test(
+      "B1: spentInLimits, outsideLimits e previousSpentInLimits batem com o Orçamento",
+      async () => {
+        const s = await createHouseholdSession("b1-limites");
+        const restaurantes = s.catByName("Restaurantes");
+        const mercado = s.catByName("Mercado");
+        const farmacia = s.catByName("Farmácia");
+        const today = "2026-12-12";
+
+        // Cenário exato do Reviewer (B1): Mercado com limite R$ 500; Restaurantes e Farmácia sem limite.
+        await prisma.category.update({
+          where: { id: mercado.id },
+          data: { monthlyBudget: 50000 },
+        });
+
+        // 1) R$ 400 em Restaurantes (sem limite)
+        const rRest = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 40000,
+          categoryId: restaurantes.id,
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(rRest.code, 200, JSON.stringify(rRest.body));
+        assert.equal(rRest.body.category.budget, null);
+        assert.equal(rRest.body.category.remaining, null);
+        assert.deepEqual(rRest.body.month, {
+          spent: 40000,
+          budget: 50000,
+          spentInLimits: 0,
+          outsideLimits: 40000,
+          previousSpent: 0,
+          previousSpentInLimits: 0,
+        });
+
+        // 2) R$ 200 em Mercado (com limite de R$ 500)
+        const mercadoId = randomUUID();
+        const rMerc = await s.call("POST", "/api/quick-expenses", {
+          clientId: mercadoId,
+          amount: 20000,
+          categoryId: mercado.id,
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(rMerc.code, 200, JSON.stringify(rMerc.body));
+        assert.equal(rMerc.body.category.spent, 20000);
+        assert.equal(rMerc.body.category.budget, 50000);
+        assert.equal(rMerc.body.category.remaining, 30000);
+        assert.deepEqual(rMerc.body.month, {
+          spent: 60000,
+          budget: 50000,
+          spentInLimits: 20000,
+          outsideLimits: 40000,
+          previousSpent: 40000,
+          previousSpentInLimits: 0,
+        });
+
+        // GET options e GET budget concordam exatamente nos números
+        const opts = await s.call(
+          "GET",
+          "/api/quick-expenses/options?month=2026-12",
+        );
+        assert.equal(opts.code, 200);
+        assert.deepEqual(opts.body.month, {
+          spent: 60000,
+          budget: 50000,
+          spentInLimits: 20000,
+          outsideLimits: 40000,
+        });
+        const budget = await s.call("GET", "/api/budget?month=2026-12");
+        assert.equal(budget.code, 200);
+        assert.equal(budget.body.totals.spentInBudgeted, opts.body.month.spentInLimits);
+        assert.equal(budget.body.totals.unbudgetedSpent, opts.body.month.outsideLimits);
+        assert.equal(budget.body.totals.spent, opts.body.month.spent);
+        assert.equal(budget.body.totals.remaining, 30000);
+
+        // 3) Novo gasto em categoria sem limite (R$ 100 em Farmácia) não sobe spentInLimits
+        const farmaciaId = randomUUID();
+        const rFarm = await s.call("POST", "/api/quick-expenses", {
+          clientId: farmaciaId,
+          amount: 10000,
+          categoryId: farmacia.id,
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(rFarm.code, 200, JSON.stringify(rFarm.body));
+        assert.deepEqual(rFarm.body.month, {
+          spent: 70000,
+          budget: 50000,
+          spentInLimits: 20000,
+          outsideLimits: 50000,
+          previousSpent: 60000,
+          previousSpentInLimits: 20000,
+        });
+
+        // 4) DELETE devolve spentInLimits e outsideLimits atualizados
+        const undoFarm = await s.call(
+          "DELETE",
+          "/api/quick-expenses/" + farmaciaId,
+        );
+        assert.equal(undoFarm.code, 200);
+        assert.deepEqual(undoFarm.body, {
+          ok: true,
+          month: {
+            spent: 60000,
+            budget: 50000,
+            spentInLimits: 20000,
+            outsideLimits: 40000,
+          },
+        });
+
+        const undoMerc = await s.call(
+          "DELETE",
+          "/api/quick-expenses/" + mercadoId,
+        );
+        assert.equal(undoMerc.code, 200);
+        assert.deepEqual(undoMerc.body, {
+          ok: true,
+          month: {
+            spent: 40000,
+            budget: 50000,
+            spentInLimits: 0,
+            outsideLimits: 40000,
+          },
+        });
+      },
+    );
+
+    await t.test(
+      "B2: devolve dados salvos (forma, cartão, pessoa, parcelas) e differs para todos os 9 campos",
+      async () => {
+        const s = await createHouseholdSession("b2-differs");
+        const mercado = s.catByName("Mercado");
+        const lazer = s.catByName("Lazer");
+        const today = "2026-12-14";
+
+        await prisma.user.create({
+          data: {
+            householdId: s.householdId,
+            name: "Bruno B2",
+            email: "bruno-" + randomUUID() + "@example.test",
+            passwordHash: await bcrypt.hash("senha-ficticia-1234", 4),
+          },
+        });
+        const card1 = await prisma.creditCard.create({
+          data: {
+            householdId: s.householdId,
+            bankId: "nubank",
+            name: "Nubank 1",
+            owner: s.user.name,
+            brand: "Mastercard",
+            last4: "1111",
+            limit: 500000,
+            closingDay: 15,
+            dueDay: 22,
+            color: "#8000cc",
+          },
+        });
+        const card2 = await prisma.creditCard.create({
+          data: {
+            householdId: s.householdId,
+            bankId: "itau",
+            name: "Itaú 2",
+            owner: s.user.name,
+            brand: "Visa",
+            last4: "2222",
+            limit: 500000,
+            closingDay: 10,
+            dueDay: 17,
+            color: "#ff6600",
+          },
+        });
+        const acc1 = await prisma.account.create({
+          data: {
+            householdId: s.householdId,
+            bankId: "nubank",
+            name: "Conta 1",
+            owner: s.user.name,
+            type: "Corrente",
+            initialBalance: 0,
+          },
+        });
+        const acc2 = await prisma.account.create({
+          data: {
+            householdId: s.householdId,
+            bankId: "itau",
+            name: "Conta 2",
+            owner: s.user.name,
+            type: "Corrente",
+            initialBalance: 0,
+          },
+        });
+
+        // Caso exato B2 do Reviewer: R$ 900 à vista no cartão; reenvio com 3x devolve 1x e differs: true
+        const b2ClientId = randomUUID();
+        const b2Base = {
+          clientId: b2ClientId,
+          amount: 90000,
+          categoryId: mercado.id,
+          description: "Compra mês",
+          paymentMethod: "CREDITO",
+          cardId: card1.id,
+          date: today,
+          owner: s.user.name,
+          installments: 1,
+        };
+        const firstCard = await s.call("POST", "/api/quick-expenses", b2Base);
+        assert.equal(firstCard.code, 200, JSON.stringify(firstCard.body));
+        assert.equal(firstCard.body.repeated, false);
+        assert.equal(firstCard.body.differs, false);
+        assert.equal(firstCard.body.paymentMethod, "CREDITO");
+        assert.deepEqual(firstCard.body.card, { id: card1.id, name: card1.name });
+        assert.equal(firstCard.body.account, null);
+        assert.equal(firstCard.body.owner, s.user.name);
+        assert.equal(firstCard.body.installments, 1);
+
+        // Reenvio idêntico -> repeated: true, differs: false
+        const sameCard = await s.call("POST", "/api/quick-expenses", b2Base);
+        assert.equal(sameCard.code, 200);
+        assert.equal(sameCard.body.repeated, true);
+        assert.equal(sameCard.body.differs, false);
+
+        // 1) Parcelas diferentes (1x salvo, 3x reenviado) -> devolve 1x salvo e differs: true
+        const diffInst = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          installments: 3,
+        });
+        assert.equal(diffInst.code, 200);
+        assert.equal(diffInst.body.repeated, true);
+        assert.equal(diffInst.body.differs, true);
+        assert.equal(diffInst.body.installments, 1);
+        assert.equal(diffInst.body.amount, 90000);
+        assert.equal(
+          await prisma.transaction.count({ where: { householdId: s.householdId } }),
+          1,
+        );
+
+        // 2) Valor total diferente
+        const diffAmount = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          amount: 95000,
+        });
+        assert.equal(diffAmount.body.repeated, true);
+        assert.equal(diffAmount.body.differs, true);
+        assert.equal(diffAmount.body.amount, 90000);
+
+        // 3) Data diferente
+        const diffDate = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          date: "2026-12-10",
+        });
+        assert.equal(diffDate.body.repeated, true);
+        assert.equal(diffDate.body.differs, true);
+        assert.equal(diffDate.body.date, today);
+
+        // 4) Categoria diferente
+        const diffCat = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          categoryId: lazer.id,
+        });
+        assert.equal(diffCat.body.repeated, true);
+        assert.equal(diffCat.body.differs, true);
+        assert.equal(diffCat.body.category.id, mercado.id);
+
+        // 5) Descrição diferente
+        const diffDesc = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          description: "Outra loja",
+        });
+        assert.equal(diffDesc.body.repeated, true);
+        assert.equal(diffDesc.body.differs, true);
+        assert.equal(diffDesc.body.description, "Compra mês");
+
+        // 6) Cartão diferente
+        const diffCard = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          cardId: card2.id,
+        });
+        assert.equal(diffCard.body.repeated, true);
+        assert.equal(diffCard.body.differs, true);
+        assert.deepEqual(diffCard.body.card, { id: card1.id, name: card1.name });
+
+        // 7) Pessoa diferente
+        const diffOwner = await s.call("POST", "/api/quick-expenses", {
+          ...b2Base,
+          owner: "Bruno B2",
+        });
+        assert.equal(diffOwner.body.repeated, true);
+        assert.equal(diffOwner.body.differs, true);
+        assert.equal(diffOwner.body.owner, s.user.name);
+
+        // 8) Forma de pagamento diferente (CREDITO salvo vs PIX reenviado)
+        const diffMethodFromCard = await s.call("POST", "/api/quick-expenses", {
+          clientId: b2ClientId,
+          amount: 90000,
+          categoryId: mercado.id,
+          description: "Compra mês",
+          paymentMethod: "PIX",
+          date: today,
+          owner: s.user.name,
+        });
+        assert.equal(diffMethodFromCard.body.repeated, true);
+        assert.equal(diffMethodFromCard.body.differs, true);
+        assert.equal(diffMethodFromCard.body.paymentMethod, "CREDITO");
+        assert.deepEqual(diffMethodFromCard.body.card, {
+          id: card1.id,
+          name: card1.name,
+        });
+
+        // Gasto em PIX sem campos opcionais preenchidos pelo servidor (description, accountId, owner)
+        const pixClientId = randomUUID();
+        const pixOmitted = {
+          clientId: pixClientId,
+          amount: 15000,
+          categoryId: mercado.id,
+          paymentMethod: "PIX",
+          date: today,
+        };
+        const firstPix = await s.call("POST", "/api/quick-expenses", pixOmitted);
+        assert.equal(firstPix.code, 200, JSON.stringify(firstPix.body));
+        assert.equal(firstPix.body.repeated, false);
+        assert.equal(firstPix.body.differs, false);
+        assert.equal(firstPix.body.account?.id, acc1.id);
+        assert.equal(firstPix.body.card, null);
+        assert.equal(firstPix.body.owner, s.user.name);
+        assert.equal(firstPix.body.installments, 1);
+
+        // Campos não enviados e preenchidos pelo servidor não contam como diferença
+        const retryOmitted = await s.call(
+          "POST",
+          "/api/quick-expenses",
+          pixOmitted,
+        );
+        assert.equal(retryOmitted.code, 200);
+        assert.equal(retryOmitted.body.repeated, true);
+        assert.equal(retryOmitted.body.differs, false);
+
+        // 9) Conta diferente enviada no reenvio -> differs: true e devolve conta salva (acc1)
+        const diffAccount = await s.call("POST", "/api/quick-expenses", {
+          ...pixOmitted,
+          accountId: acc2.id,
+        });
+        assert.equal(diffAccount.body.repeated, true);
+        assert.equal(diffAccount.body.differs, true);
+        assert.equal(diffAccount.body.account?.id, acc1.id);
+
+        // Trocar PIX por Dinheiro + descrição (cenário citado pelo Reviewer em B2)
+        const pixToCash = await s.call("POST", "/api/quick-expenses", {
+          ...pixOmitted,
+          paymentMethod: "DINHEIRO",
+          description: "Feira livre",
+        });
+        assert.equal(pixToCash.body.repeated, true);
+        assert.equal(pixToCash.body.differs, true);
+        assert.equal(pixToCash.body.paymentMethod, "PIX");
+        assert.equal(pixToCash.body.description, "Mercado");
+      },
+    );
+
+    await t.test(
+      "M4 e M5: limite zero na categoria volta como 0 (mês segue nulo sem limite > 0) e descrição exige 2 caracteres",
+      async () => {
+        const s = await createHouseholdSession("m4-m5");
+        const lazer = s.catByName("Lazer");
+        const mercado = s.catByName("Mercado");
+        const today = "2026-12-15";
+
+        await prisma.category.update({
+          where: { id: lazer.id },
+          data: { monthlyBudget: 0 },
+        });
+
+        // M5: descrição de 1 caractere é rejeitada com mensagem em português
+        const oneChar = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 2500,
+          categoryId: lazer.id,
+          description: "a",
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(oneChar.code, 400);
+        assert.match(oneChar.body.message, /2 caracteres/i);
+
+        const oneCharPadded = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 2500,
+          categoryId: lazer.id,
+          description: " x ",
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(oneCharPadded.code, 400);
+
+        // M5: 2 caracteres aceita normalmente
+        const twoChars = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 2500,
+          categoryId: lazer.id,
+          description: "99",
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(twoChars.code, 200, JSON.stringify(twoChars.body));
+        assert.equal(twoChars.body.description, "99");
+
+        // M4: limite zero volta como 0 e estourado (-2500); mês sem limite > 0 segue null
+        assert.equal(twoChars.body.category.budget, 0);
+        assert.equal(twoChars.body.category.spent, 2500);
+        assert.equal(twoChars.body.category.remaining, -2500);
+        assert.equal(twoChars.body.month.budget, null);
+        assert.equal(twoChars.body.month.spentInLimits, 2500);
+        assert.equal(twoChars.body.month.outsideLimits, 0);
+        assert.equal(twoChars.body.month.previousSpentInLimits, 0);
+
+        // Com outra categoria tendo limite > 0, mês traz o limite e categoria zero segue como 0
+        await prisma.category.update({
+          where: { id: mercado.id },
+          data: { monthlyBudget: 40000 },
+        });
+        const secondZero = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 1000,
+          categoryId: lazer.id,
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(secondZero.code, 200);
+        assert.equal(secondZero.body.category.budget, 0);
+        assert.equal(secondZero.body.category.remaining, -3500);
+        assert.equal(secondZero.body.month.budget, 40000);
+        assert.equal(secondZero.body.month.spentInLimits, 3500);
+        assert.equal(secondZero.body.month.previousSpentInLimits, 2500);
+      },
+    );
+
+    await t.test(
+      "M2: conta automática negativa fica fora das somas de saldo, conta comum negativa entra e informar saldo inicial traz de volta",
+      async () => {
+        const s = await createHouseholdSession("m2-conta-auto");
+        const mercado = s.catByName("Mercado");
+        const today = "2026-12-16";
+
+        // 1) Casa sem conta: PIX cria "Conta da casa" automática com saldo negativo (-12000)
+        const r1 = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 12000,
+          categoryId: mercado.id,
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(r1.code, 200, JSON.stringify(r1.body));
+        const auto1Id = r1.body.account.id as string;
+        assert.ok(auto1Id.startsWith(AUTO_ACCOUNT_ID_PREFIX));
+
+        const ov1 = await s.call("GET", "/api/overview?month=2026-12");
+        assert.equal(ov1.code, 200);
+        const auto1 = ov1.body.accounts.find((a: any) => a.id === auto1Id);
+        assert.equal(auto1.balance, -12000);
+        assert.equal(isUninformedBalanceAccount(auto1), true);
+        // Fora das somas de saldo, mas gasto continua nos totais de gastos
+        assert.equal(ov1.body.analytics.accountTotal, 0);
+        assert.equal(ov1.body.analytics.summary.balance, 0);
+        assert.equal(ov1.body.analytics.summary.expenses, 12000);
+        assert.equal(
+          ov1.body.analytics.wealth[ov1.body.analytics.wealth.length - 1].value,
+          0,
+        );
+
+        // 2) Arquivar a primeira "Conta da casa" e lançar novo PIX -> recriada também tem prefixo e fica fora da soma
+        const arch = await s.call("DELETE", "/api/accounts/" + auto1Id);
+        assert.equal(arch.code, 200);
+
+        const r2 = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 5000,
+          categoryId: mercado.id,
+          paymentMethod: "PIX",
+          date: today,
+        });
+        assert.equal(r2.code, 200, JSON.stringify(r2.body));
+        const auto2Id = r2.body.account.id as string;
+        assert.notEqual(auto2Id, auto1Id);
+        assert.ok(auto2Id.startsWith(AUTO_ACCOUNT_ID_PREFIX));
+
+        const ov2 = await s.call("GET", "/api/overview?month=2026-12");
+        const auto2 = ov2.body.accounts.find((a: any) => a.id === auto2Id);
+        assert.equal(auto2.balance, -5000);
+        assert.equal(isUninformedBalanceAccount(auto2), true);
+        assert.equal(ov2.body.analytics.accountTotal, 0);
+        assert.equal(ov2.body.analytics.summary.balance, 0);
+        assert.equal(ov2.body.analytics.summary.expenses, 17000);
+
+        // 3) Conta comum negativa continua dentro das somas de saldo
+        const normalAcc = await s.call("POST", "/api/accounts", {
+          bankId: "nubank",
+          name: "Nubank Comum",
+          owner: s.user.name,
+          type: "Corrente",
+          initialBalance: 0,
+          openingDate: "2026-01-01",
+        });
+        assert.equal(normalAcc.code, 200, JSON.stringify(normalAcc.body));
+
+        const rNormal = await s.call("POST", "/api/quick-expenses", {
+          clientId: randomUUID(),
+          amount: 8000,
+          categoryId: mercado.id,
+          paymentMethod: "PIX",
+          accountId: normalAcc.body.id,
+          date: today,
+        });
+        assert.equal(rNormal.code, 200, JSON.stringify(rNormal.body));
+
+        const ov3 = await s.call("GET", "/api/overview?month=2026-12");
+        const normalView = ov3.body.accounts.find(
+          (a: any) => a.id === normalAcc.body.id,
+        );
+        assert.equal(normalView.balance, -8000);
+        assert.equal(isUninformedBalanceAccount(normalView), false);
+        assert.equal(ov3.body.analytics.accountTotal, -8000);
+        assert.equal(ov3.body.analytics.summary.balance, -8000);
+        assert.equal(ov3.body.analytics.summary.expenses, 25000);
+
+        // 4) Informar saldo inicial na conta automática faz ela voltar a ser conta comum (dentro da soma)
+        const informBalance = await s.call("PUT", "/api/accounts/" + auto2Id, {
+          bankId: "outro",
+          name: "Conta da casa",
+          owner: "Casa",
+          type: "Carteira",
+          initialBalance: 20000,
+          openingDate: auto2.openingDate.slice(0, 10),
+        });
+        assert.equal(
+          informBalance.code,
+          200,
+          JSON.stringify(informBalance.body),
+        );
+
+        const ov4 = await s.call("GET", "/api/overview?month=2026-12");
+        const auto2Updated = ov4.body.accounts.find(
+          (a: any) => a.id === auto2Id,
+        );
+        assert.equal(auto2Updated.initialBalance, 20000);
+        assert.equal(auto2Updated.balance, 15000);
+        assert.equal(isUninformedBalanceAccount(auto2Updated), false);
+        // 15000 (auto2 agora comum) + (-8000) (conta comum negativa) = 7000; auto1 continua fora
+        assert.equal(ov4.body.analytics.accountTotal, 7000);
+        assert.equal(ov4.body.analytics.summary.balance, 7000);
+
+        // Caso adicional: conta automática com saldo inicial informado (não zero), mesmo ficando negativa, entra na soma
+        assert.equal(
+          isUninformedBalanceAccount({
+            id: auto2Id,
+            initialBalance: 1000,
+            balance: -4000,
+          }),
+          false,
+        );
       },
     );
   } finally {
