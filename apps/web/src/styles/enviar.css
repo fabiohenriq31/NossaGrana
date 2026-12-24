@@ -466,6 +466,10 @@ main:has(> .enviar) {
 .keypad button:active {
   background: var(--control);
 }
+.keypad button[aria-disabled="true"] {
+  background: none;
+  color: var(--muted);
+}
 .quick-save {
   display: grid;
   gap: 8px;
@@ -604,6 +608,10 @@ main:has(> .enviar) {
 }
 .saved-note {
   font-weight: 700;
+}
+.saved-month small {
+  display: block;
+  font-size: 15px;
 }
 .saved-actions {
   display: flex;
@@ -777,8 +785,18 @@ main:has(> .enviar) {
     padding-bottom: calc(16px + var(--bottom));
     text-align: center;
   }
+  /* Compacto para o botão caber inteiro acima do menu. */
   .invoice-band {
-    padding: 44px var(--side) 26px;
+    padding: 32px var(--side) 18px;
+  }
+  .invoice-body {
+    padding-top: 10px;
+  }
+  .invoice-body li {
+    padding: 10px 0;
+  }
+  .invoice-action {
+    padding-top: 6px;
   }
   .invoice-action .send-button {
     width: 100%;

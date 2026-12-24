@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { toast } from "sonner";
 import { ChevronDown, CloudOff, Delete, PencilLine } from "lucide-react";
 import type { Overview } from "../../../../../packages/shared/src/types";
 import { Dialog } from "@/components/ui/dialog";
 import { money, today } from "@/lib/utils";
 import { flowTo } from "@/lib/flow";
+import { motionOff } from "@/lib/water";
 import {
   clearDraft,
   commonCategories,
@@ -69,6 +71,8 @@ export function QuickExpense({
     );
   const band = useRef<HTMLDivElement>(null),
     pay = useRef<HTMLDivElement>(null),
+    fields = useRef<HTMLDivElement>(null),
+    bar = useRef<HTMLDivElement>(null),
     busy = useRef(false),
     mounted = useRef(true),
     current = useRef(draft);
@@ -105,6 +109,8 @@ export function QuickExpense({
 
   const change = useCallback(
     (part: Partial<Draft>) => {
+      // Enquanto o envio vai, nada muda: a tela mostra o que está sendo enviado.
+      if (busy.current) return;
       const next = { ...current.current, ...part };
       current.current = next;
       setDraft(next);
@@ -207,28 +213,26 @@ export function QuickExpense({
     setSending(true);
     setTrouble({ kind: "none" });
     try {
-      const result = await sendExpense(going);
+      const result = await sendExpense(going, data.user.name);
       clearDraft(me, going.clientId);
+      // Lembra o que ficou salvo, que pode não ser o que está no rascunho.
       savePayment(me, {
-        method: going.method!,
-        cardId: going.method === "CREDITO" ? going.cardId : null,
+        method: result.paymentMethod,
+        cardId: result.card?.id ?? null,
       });
       void refresh().catch(() => {});
       if (!mounted.current) {
         toast.success(
-          `Anotado: ${result.description}, ${money(result.amount)}.`,
+          `Anotado: ${result.description}, ${money(result.amount)}.` +
+            (result.differs
+              ? " Ele já estava salvo antes da sua mudança. Confira em Transações."
+              : ""),
         );
         return;
       }
       const box = band.current?.getBoundingClientRect();
       onSaved({
         result,
-        installments: going.installments,
-        differs:
-          result.repeated &&
-          (result.amount !== going.amount ||
-            result.date.slice(0, 10) !== going.date ||
-            result.category.id !== going.categoryId),
         band: box
           ? { top: box.top, width: box.width, height: box.height }
           : null,
@@ -304,6 +308,26 @@ export function QuickExpense({
     else if (b.right > a.right - 20) row.scrollLeft += b.right - a.right + 20;
   }, [draft.method, draft.cardId]);
 
+  /** Em tela baixa, a barra de salvar fica por cima: sobe a página até o campo aparecer inteiro. */
+  function reveal(el: Element | null) {
+    if (!el || !bar.current) return;
+    const hidden =
+      el.getBoundingClientRect().bottom +
+      10 -
+      bar.current.getBoundingClientRect().top;
+    // No computador a barra fica ao lado, não por baixo.
+    if (hidden > 0 && getComputedStyle(bar.current).position === "sticky")
+      window.scrollBy({
+        top: hidden,
+        behavior: motionOff() ? "auto" : "smooth",
+      });
+  }
+  // O aviso de erro aumenta a barra: o campo em uso continua à vista.
+  useEffect(() => {
+    const el = document.activeElement;
+    if (el && fields.current?.contains(el)) reveal(el);
+  }, [trouble]);
+
   const credit = draft.method === "CREDITO";
   return (
     <form
@@ -373,7 +397,10 @@ export function QuickExpense({
               className="quick-more"
               aria-expanded={details}
               aria-controls="quick-details"
-              onClick={() => setDetails(!details)}
+              onClick={() => {
+                flushSync(() => setDetails(!details));
+                reveal(fields.current);
+              }}
             >
               Mais detalhes <ChevronDown size={18} />
             </button>
@@ -411,7 +438,12 @@ export function QuickExpense({
             ))}
           </div>
           {details && (
-            <div className="quick-details" id="quick-details">
+            <div
+              className="quick-details"
+              id="quick-details"
+              ref={fields}
+              onFocus={(e) => reveal(e.target)}
+            >
               <label>
                 Data
                 <input
@@ -489,19 +521,25 @@ export function QuickExpense({
         <div className="quick-register">
           <div className="keypad" role="group" aria-label="Teclado do valor">
             {KEYS.map((k) => (
-              <button key={k} type="button" onClick={() => press(k)}>
+              <button
+                key={k}
+                type="button"
+                aria-disabled={sending}
+                onClick={() => press(k)}
+              >
                 {k}
               </button>
             ))}
             <button
               type="button"
               aria-label="Apagar último número"
+              aria-disabled={sending}
               onClick={() => press("back")}
             >
               <Delete size={26} />
             </button>
           </div>
-          <div className="quick-save">
+          <div className="quick-save" ref={bar}>
             {trouble.kind !== "none" && (
               <p className="quick-trouble" role="alert">
                 {trouble.kind === "offline" && <CloudOff size={20} />}

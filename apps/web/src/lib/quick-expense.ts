@@ -171,7 +171,7 @@ export const fetchOptions = () =>
   api<QuickExpenseOptionsResponse>("/quick-expenses/options", {
     signal: patience(),
   });
-export function sendExpense(d: Draft) {
+export function sendExpense(d: Draft, me: string) {
   if (!d.categoryId || !d.method) throw new Error("Complete o gasto.");
   const body: QuickExpenseRequest = {
     clientId: d.clientId,
@@ -182,7 +182,8 @@ export function sendExpense(d: Draft) {
     cardId: d.method === "CREDITO" ? (d.cardId ?? undefined) : undefined,
     accountId: d.method === "CREDITO" ? undefined : (d.accountId ?? undefined),
     date: d.date ?? today(),
-    owner: d.owner ?? undefined,
+    // Vai sempre: se o gasto já estava salvo com outra pessoa, o servidor avisa.
+    owner: d.owner ?? me,
     installments: d.method === "CREDITO" ? d.installments : undefined,
   };
   return api<QuickResult>("/quick-expenses", {

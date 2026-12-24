@@ -9,6 +9,7 @@ import {
   type QuickResult,
 } from "@/lib/quick-expense";
 import {
+  clamp,
   createScene,
   easeOut,
   fillWater,
@@ -32,6 +33,11 @@ const monthName = (date: string) =>
   new Intl.DateTimeFormat("pt-BR", { month: "long", timeZone: "UTC" }).format(
     new Date(date.slice(0, 7) + "-01T12:00:00Z"),
   );
+const paidWith = ({ paymentMethod, card }: QuickResult) =>
+  paymentMethod === "CREDITO"
+    ? (card?.name ?? "cartão")
+    : { PIX: "Pix", DEBITO: "débito", DINHEIRO: "dinheiro" }[paymentMethod];
+const dayMonth = (date: string) => date.slice(8, 10) + "/" + date.slice(5, 7);
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** O número acompanha a água e termina no valor confirmado pelo servidor. */
@@ -65,9 +71,6 @@ function Falling({ from, to }: { from: number; to: number }) {
 
 export interface SavedInfo {
   result: QuickResult;
-  installments: number;
-  /** O servidor já tinha este gasto com outros dados. */
-  differs: boolean;
   /** Onde estava a faixa do valor: é dela que a gota nasce. */
   band: { top: number; width: number; height: number } | null;
 }
@@ -87,15 +90,18 @@ export function SavedExpense({
     title = useRef<HTMLHeadingElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     scene = useRef<Scene | null>(null);
-  const [undo, setUndo] = useState<"no" | "going" | "done">("no"),
+  const [undo, setUndo] = useState<"no" | "going" | "unsure" | "done">("no"),
     [error, setError] = useState(""),
     [after, setAfter] = useState(month);
-  // Sem limite não há escala de verdade: a água só sobe um pouco, sem linha e sem número.
-  const share = (spent: number, last: boolean) =>
-    month.budget ? spent / month.budget : last ? 0.62 : 0.45;
+  // Categoria sem limite numa casa com limites: o gasto não entra na conta da linha.
+  const outside = !!month.budget && category.budget == null;
+  // A água é só o que entra no limite, como no Orçamento. Sem limite nenhum não há
+  // escala de verdade: ela só sobe um pouco, sem linha e sem número.
+  const share = (inLimits: number, last: boolean) =>
+    month.budget ? inLimits / month.budget : last ? 0.62 : 0.45;
   const level = useRef({
-    from: share(month.previousSpent, false),
-    to: share(month.spent, true),
+    from: share(month.previousSpentInLimits, false),
+    to: share(month.spentInLimits, true),
     at: 0,
     back: false,
   });
@@ -143,12 +149,15 @@ export function SavedExpense({
       }
       if (s.still) return;
       const k = plan.back ? 1 - i / FALL : i / FALL,
-        x = w / 2;
+        // Fora dos limites, a gota passa por cima da água e sai pelo lado.
+        x = outside ? w / 2 + (w / 2 + 60) * clamp(k) ** 2 : w / 2;
       if (k >= 0 && k <= 1) {
         const close = easeOut(k / 0.55),
           r = 19,
           start = band && !plan.back ? band.top - top + band.height / 2 : -40,
-          cy = mix(start, y(x), k * k * k);
+          cy = outside
+            ? mix(start, Math.min(mean, line) - 50, k * k)
+            : mix(start, y(x), k * k * k);
         const bw = band && !plan.back ? mix(band.width, r * 2, close) : r * 2,
           bh = band && !plan.back ? mix(band.height, r * 2, close) : r * 2;
         g.fillStyle = extra ? colors.extra : colors.essential;
@@ -169,6 +178,7 @@ export function SavedExpense({
       }
       if (!landed && !plan.back && k >= 1) {
         landed = true;
+        if (outside) return;
         s.ripple(x, 20);
         s.splash(
           x,
@@ -190,7 +200,7 @@ export function SavedExpense({
   }, []);
 
   async function takeBack() {
-    if (undo !== "no") return;
+    if (undo === "going" || undo === "done") return;
     setUndo("going");
     setError("");
     try {
@@ -201,22 +211,26 @@ export function SavedExpense({
       if (s) {
         level.current = {
           from: level.current.to,
-          to: share(next.spent, false),
+          to: share(next.spentInLimits, false),
           at: s.time,
           back: true,
         };
-        s.ripple(s.w / 2, 14);
+        if (!outside) s.ripple(s.w / 2, 14);
         s.wake();
       }
       title.current?.focus({ preventScroll: true });
       void refresh().catch(() => {});
     } catch (e) {
-      setUndo("no");
+      const status = statusOf(e),
+        lost = !status || status >= 500;
+      setUndo(lost ? "unsure" : "no");
       setError(
-        statusOf(e)
-          ? (e as Error).message
-          : "Sem internet. O gasto continua anotado; tente desfazer de novo.",
+        lost
+          ? "Não deu para confirmar se o gasto foi desfeito. Toque em Tentar de novo."
+          : (e as Error).message,
       );
+      // Pode ter sido desfeito: as outras telas buscam o que ficou valendo.
+      if (lost) void refresh().catch(() => {});
     }
   }
 
@@ -233,20 +247,26 @@ export function SavedExpense({
       </h1>
       {gone ? (
         <p className="saved-text">
-          {money(result.amount)} saiu do total de {name}.
+          {money(result.amount)} saiu{" "}
+          {outside
+            ? `dos gastos fora dos limites de ${name}.`
+            : `do total de ${name}.`}
         </p>
       ) : (
         <p className="saved-text">
           {result.description}, {money(result.amount)}
-          {saved.installments > 1 ? ` em ${saved.installments}x` : ""}.{" "}
+          {result.installments > 1 ? ` em ${result.installments}x` : ""}.{" "}
           <span>
-            {left == null ? (
+            {outside ? (
+              `${category.name} não tem limite: ficou fora dos limites de ${name}.`
+            ) : left == null ? (
               `${category.name} não tem limite, mas conta no total de ${name}.`
             ) : left < 0 ? (
               <>
                 {category.name} está{" "}
                 <Falling from={Math.max(0, -left - added)} to={-left} /> acima
-                do limite de {name}.
+                do limite de {category.budget === 0 && "R$ 0 de "}
+                {name}.
               </>
             ) : left === 0 ? (
               `${category.name} chegou ao limite de ${name}.`
@@ -259,16 +279,29 @@ export function SavedExpense({
           </span>
         </p>
       )}
-      {saved.differs && !gone && (
+      {!gone && (
+        <p className="saved-month">
+          Pago com {paidWith(result)}
+          {result.differs && result.installments === 1 && result.card
+            ? ", à vista,"
+            : ""}{" "}
+          por {result.owner} em {dayMonth(result.date)}.
+        </p>
+      )}
+      {result.differs && !gone && (
         <p className="saved-note" role="status">
-          Um envio anterior já tinha chegado, e vale o que está escrito acima.
-          Se mudou alguma coisa depois, desfaça e anote de novo.
+          Este gasto já estava salvo antes da sua mudança, e ela não entrou.
+          Para trocar, toque em Desfazer e anote de novo.
         </p>
       )}
       <p className="saved-month">
         {month.budget
-          ? `${capital(name)}: ${money(after.spent)} de ${whole(month.budget)}`
-          : `${capital(name)}: ${money(after.spent)}. O mês ainda não tem limite.`}
+          ? `${capital(name)}: ${money(after.spentInLimits)} de ${whole(month.budget)}`
+          : `${capital(name)}: ${money(after.spent)}.` +
+            (category.budget == null ? " O mês ainda não tem limite." : "")}
+        {!!month.budget && after.outsideLimits > 0 && (
+          <small>+ {money(after.outsideLimits)} fora dos limites</small>
+        )}
       </p>
       {error && (
         <p className="saved-note" role="alert">
@@ -290,7 +323,11 @@ export function SavedExpense({
             onClick={() => void takeBack()}
             aria-disabled={undo === "going"}
           >
-            {undo === "going" ? "Desfazendo…" : "Desfazer"}
+            {undo === "going"
+              ? "Desfazendo…"
+              : undo === "unsure"
+                ? "Tentar de novo"
+                : "Desfazer"}
           </button>
         )}
       </div>
