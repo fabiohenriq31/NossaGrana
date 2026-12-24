@@ -176,6 +176,7 @@ export async function createTransaction(
   h: string,
   v: TransactionInput,
   extra: {
+    id?: string;
     recurringId?: string;
     occurrenceDate?: Date;
     source?: "AUTOMACAO" | "TELEGRAM" | "IMPORTACAO";
@@ -230,6 +231,7 @@ export async function createTransaction(
           },
         })
       : null;
+  const { id: firstId, ...extraFields } = extra;
   const result = [];
   for (const [i, amount] of splitInstallments(
     v.amount,
@@ -259,7 +261,8 @@ export async function createTransaction(
     }
     const data = {
       ...input,
-      ...extra,
+      ...extraFields,
+      ...(firstId && !old && i === 0 ? { id: firstId } : {}),
       date: effective,
       competence,
       amount,

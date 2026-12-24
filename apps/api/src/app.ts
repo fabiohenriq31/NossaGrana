@@ -1,6 +1,7 @@
 import { TelegramIntegration } from "./integrations/telegram/integration";
 import { telegramRoutes, WEBHOOK_PATH } from "./integrations/telegram/routes";
 import { financialRoutes } from "./financial-routes";
+import { quickExpenseRoutes } from "./quick-expense-routes";
 import { financialHealthRoutes } from "./financial-health/routes";
 import { FinancialCoachAI } from "./financial-health/coach";
 
@@ -383,6 +384,7 @@ export async function buildApp(
   await accountRoutes(app);
   await adminRoutes(app);
   await financialRoutes(app);
+  await quickExpenseRoutes(app);
   await financialHealthRoutes(app, coach);
   await telegramRoutes(app, integration);
 
