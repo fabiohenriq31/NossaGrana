@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Pencil, Send, Check, X, CreditCard } from "lucide-react";
+import { Pencil, Plus, Send, Check, X, CreditCard } from "lucide-react";
 import type { Overview } from "../../../../packages/shared/src/types";
 import { api } from "@/lib/api";
 import { money } from "@/lib/utils";
+import { flowFrom } from "@/lib/flow";
 import {
   CategoryIcon,
   EmptyState,
@@ -137,6 +138,14 @@ export function BudgetPage({
         </div>
         <MonthSelector month={month} setMonth={setMonth} />
       </div>
+      <Link
+        to="/enviar?abrir=gasto"
+        className="send-button strong budget-launch"
+        onClick={(e) => flowFrom(e.currentTarget)}
+      >
+        <Plus size={22} />
+        Anotar gasto
+      </Link>
 
       {t.budget > 0 ? (
         <section className={"panel budget-hero " + tone(t.percent)}>
@@ -278,7 +287,7 @@ export function BudgetPage({
       <section className="panel budget-tip">
         <Send size={18} />
         <p>
-          <strong>Lançar é pelo Telegram.</strong> Escreva “mercado 120” ou
+          <strong>Também dá para lançar pelo Telegram.</strong> Escreva “mercado 120” ou
           “farmácia 90 em 3x”, ou mande o print da fatura do cartão. O bot lança
           as compras, inclusive as parcelas, e responde quanto ainda sobra. Use
           /saldo a qualquer momento.
