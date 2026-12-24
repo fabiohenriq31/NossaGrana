@@ -4,6 +4,7 @@ import type {
   Summary,
 } from "../../../packages/shared/src/types";
 import { accountBalance } from "./domain";
+import { isUninformedBalanceAccount } from "../../../packages/shared/src/quick-expense";
 type Data = Omit<Overview, "analytics">;
 const amount = (rows: { amount: number }[]) =>
   rows.reduce((s, t) => s + t.amount, 0);
@@ -22,20 +23,27 @@ export function monthly(data: Data, month: string): Summary {
   return {
     balance: data.accounts
       .filter((a) => a.openingDate.slice(0, 10) <= end)
-      .reduce(
-        (s, a) =>
-          s +
-          accountBalance(
-            a.initialBalance,
-            a.id,
-            data.transactions.filter(
-              (t) =>
-                t.date.slice(0, 10) <= end &&
-                t.date.slice(0, 10) >= a.openingDate.slice(0, 10),
-            ),
+      .reduce((s, a) => {
+        const bal = accountBalance(
+          a.initialBalance,
+          a.id,
+          data.transactions.filter(
+            (t) =>
+              t.date.slice(0, 10) <= end &&
+              t.date.slice(0, 10) >= a.openingDate.slice(0, 10),
           ),
-        0,
-      ),
+        );
+        return (
+          s +
+          (isUninformedBalanceAccount({
+            id: a.id,
+            initialBalance: a.initialBalance,
+            balance: bal,
+          })
+            ? 0
+            : bal)
+        );
+      }, 0),
     income,
     expenses,
     result: income - expenses,
@@ -118,7 +126,10 @@ export function analytics(data: Data, month: string): Analytics {
     return { name: h.name, value: monthly(data, h.month).balance - debt };
   });
   return {
-    accountTotal: data.accounts.reduce((s, a) => s + a.balance, 0),
+    accountTotal: data.accounts.reduce(
+      (s, a) => s + (isUninformedBalanceAccount(a) ? 0 : a.balance),
+      0,
+    ),
     month,
     summary: monthly(data, month),
     previous: monthly(data, previous.toISOString().slice(0, 7)),

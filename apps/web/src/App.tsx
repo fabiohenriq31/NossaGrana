@@ -23,6 +23,7 @@ import { Button } from "./components/ui/button";
 import { Editor, type EditorState } from "./components/Editors";
 import { Dashboard } from "./pages/Dashboard";
 import { BudgetPage } from "./pages/Budget";
+import { EnviarPage } from "./pages/Enviar";
 import { TransactionsPage } from "./pages/TransactionsPage";
 import { AccountsPage, CardsPage, InvoicesPage } from "./pages/AccountsCards";
 import { PlanningPage, CalendarPage } from "./pages/PlanningCalendar";
@@ -173,6 +174,10 @@ export default function App() {
               }
             />
             <Route path="/" element={<BudgetPage {...common} />} />
+            <Route
+              path="/enviar"
+              element={<EnviarPage data={data} refresh={refresh} />}
+            />
             <Route path="/entrar" element={<Navigate to="/" replace />} />
             <Route path="/cadastro" element={<Navigate to="/" replace />} />
             <Route

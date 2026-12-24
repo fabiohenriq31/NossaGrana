@@ -15,6 +15,7 @@ import {
   cents,
   day,
 } from "../../../packages/shared/src/validation";
+import { isAutoAccount } from "../../../packages/shared/src/quick-expense";
 import {
   owned,
   fail,
@@ -91,9 +92,12 @@ export async function financialRoutes(app: FastifyInstance) {
                     OR: [{ accountId: id }, { destinationAccountId: id }],
                   },
                 });
+                const canInformInitialBalance =
+                  isAutoAccount(old) && old.initialBalance === 0;
                 if (
                   hasMovements &&
-                  (v.initialBalance !== old.initialBalance ||
+                  ((!canInformInitialBalance &&
+                    v.initialBalance !== old.initialBalance) ||
                     v.openingDate !==
                       old.openingDate.toISOString().slice(0, 10))
                 )

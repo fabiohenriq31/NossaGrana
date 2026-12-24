@@ -24,15 +24,17 @@ import {
   Coins,
   ShieldCheck,
   Info,
+  Plus,
 } from "lucide-react";
 import type { Overview } from "../../../../packages/shared/src/types";
 import { Dropdown } from "./ui/dropdown-menu";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
-// Os quatro primeiros são o uso do dia a dia; o resto fica em "Avançado".
-export const MAIN_ITEMS = 4;
+// Os cinco primeiros são o uso do dia a dia; o resto fica em "Avançado".
+export const MAIN_ITEMS = 5;
 export const navItems = [
   ["/", "Orçamento", PiggyBank],
+  ["/enviar", "Enviar", Plus],
   ["/transacoes", "Transações", ArrowLeftRight],
   ["/faturas", "Faturas", ReceiptText],
   ["/cartoes", "Cartões", CreditCard],
@@ -224,20 +226,25 @@ export function MobileTopbar({
     </header>
   );
 }
+/** Barra do celular. O que não está aqui aparece em "Mais". */
+const mobileItems = [
+  ["/", "Orçamento", House],
+  ["/enviar", "Enviar", Plus],
+  ["/transacoes", "Transações", ArrowLeftRight],
+] as const;
 export function MobileNavigation({ admin }: { admin: boolean }) {
   const items = admin ? [...navItems, adminItem] : navItems;
   const [more, setMore] = useState(false);
+  const rest = items.filter(
+    ([path]) => !mobileItems.some(([shown]) => shown === path),
+  );
   return (
     <>
       <nav className="mobile-nav" aria-label="Navegação mobile">
-        {[
-          ["/", "Orçamento", House],
-          ["/transacoes", "Transações", ArrowLeftRight],
-          ["/faturas", "Faturas", ReceiptText],
-        ].map(([path, label, Icon]) => (
-          <NavLink to={path as string} end key={path as string}>
-            {typeof Icon !== "string" && <Icon size={21} />}
-            <span>{label as string}</span>
+        {mobileItems.map(([path, label, Icon]) => (
+          <NavLink to={path} end key={path}>
+            <Icon size={21} />
+            <span>{label}</span>
           </NavLink>
         ))}
         <button onClick={() => setMore(true)}>
@@ -247,7 +254,7 @@ export function MobileNavigation({ admin }: { admin: boolean }) {
       </nav>
       <Dialog title="Mais opções" open={more} onOpenChange={setMore}>
         <nav className="more-menu">
-          {items.slice(3).map(([path, title, Icon]) => (
+          {rest.map(([path, title, Icon]) => (
             <NavLink key={path} to={path} onClick={() => setMore(false)}>
               <Icon size={19} />
               {title}

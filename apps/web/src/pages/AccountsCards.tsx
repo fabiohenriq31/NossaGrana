@@ -29,6 +29,7 @@ import { OpeningBalancesDialog } from "@/components/OpeningBalances";
 import { Link } from "react-router-dom";
 import { dateLabel, monthLabel, money } from "@/lib/utils";
 import { isBenefitAccount } from "../../../../packages/shared/src/validation";
+import { isUninformedBalanceAccount } from "../../../../packages/shared/src/quick-expense";
 export function AccountsPage({
   data,
   onEdit,
@@ -40,6 +41,16 @@ export function AccountsPage({
   const accounts = data.accounts.filter(
     (a) => (archived || a.active) && !isBenefitAccount(a.type),
   );
+  const noted = (id: string) =>
+    data.transactions
+      .filter(
+        (t) =>
+          t.accountId === id &&
+          t.type === "DESPESA" &&
+          t.status === "CONFIRMADA" &&
+          !t.paymentInvoiceId,
+      )
+      .reduce((total, t) => total + t.amount, 0);
   return (
     <>
       <div className="page-heading">
@@ -57,7 +68,7 @@ export function AccountsPage({
           {accounts.length} contas · Saldo{" "}
           <CurrencyValue
             value={accounts
-              .filter((a) => a.active)
+              .filter((a) => a.active && !isUninformedBalanceAccount(a))
               .reduce((t, a) => t + a.balance, 0)}
           />
         </span>
@@ -85,7 +96,15 @@ export function AccountsPage({
               </small>
               {!a.active && <small>Arquivada</small>}
             </span>
-            <CurrencyValue value={a.balance} />
+            {isUninformedBalanceAccount(a) ? (
+              <span className="account-uninformed">
+                <small>Gastos anotados</small>
+                <CurrencyValue value={noted(a.id)} />
+                <small>saldo não informado</small>
+              </span>
+            ) : (
+              <CurrencyValue value={a.balance} />
+            )}
             <ChevronRight size={18} />
           </button>
         ))}

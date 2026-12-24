@@ -46,6 +46,12 @@
 .account-card > .currency {
   font-size: 18px;
 }
+.account-uninformed {
+  text-align: right;
+}
+.account-uninformed .currency {
+  font-size: 18px;
+}
 .archived {
   opacity: 0.6;
 }
