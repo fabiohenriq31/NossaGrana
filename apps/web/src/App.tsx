@@ -4,30 +4,39 @@ import {
   useLayoutEffect,
   useCallback,
   useRef,
-  lazy,
-  Suspense,
 } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import type { Overview } from "../../../packages/shared/src/types";
 import { api, fetchOverview } from "./lib/api";
-import { entryView, isReturning, markVisit } from "./lib/entry";
+import { entryView, markVisit, startVisit } from "./lib/entry";
 import { currentMonth } from "./lib/utils";
 import { LoadingSkeleton } from "./components/LoadingSkeleton";
+import { part } from "./components/Part";
+import EntryError from "./pages/EntryError";
 import { HomePage } from "./pages/Home";
+const skeleton = (
+  <div className="initial-loading">
+    <LoadingSkeleton />
+  </div>
+);
 // a Home abre sozinha; login e app chegam em arquivos separados
-const loadApp = () => import("./SignedApp"),
-  loadLogin = () => import("./pages/SettingsLogin"),
-  SignedApp = lazy(loadApp),
-  LoginPage = lazy(() => loadLogin().then((m) => ({ default: m.LoginPage }))),
-  EntryError = lazy(() => import("./pages/EntryError")),
-  Toaster = lazy(() => import("sonner").then((m) => ({ default: m.Toaster })));
+const SignedApp = part(() => import("./SignedApp").then((m) => m.default), {
+    fallback: skeleton,
+  }),
+  LoginPage = part(
+    () => import("./pages/SettingsLogin").then((m) => m.LoginPage),
+    { fallback: skeleton },
+  ),
+  Toaster = part(() => import("sonner").then((m) => m.Toaster), {
+    quiet: true,
+  });
 /** App instalado na tela inicial: abre no login (ou no sistema), nunca na Home. */
 const isInstalledApp = () =>
   window.matchMedia?.("(display-mode: standalone)").matches ||
   (navigator as Navigator & { standalone?: boolean }).standalone === true;
 // lido uma vez, antes de o tema ser salvo
-const returningAtStart = isReturning(localStorage);
-if (returningAtStart) void loadApp().catch(() => {});
+const returningAtStart = startVisit(localStorage);
+if (returningAtStart) SignedApp.preload();
 export default function App() {
   const [data, setData] = useState<Overview | null>(null),
     [loading, setLoading] = useState(true),
@@ -129,59 +138,50 @@ export default function App() {
   useEffect(() => {
     if (view !== "home" && view !== "login") return;
     const id = window.setTimeout(
-      () => void (view === "home" ? loadLogin : loadApp)().catch(() => {}),
+      () => (view === "home" ? LoginPage : SignedApp).preload(),
       2500,
     );
     return () => clearTimeout(id);
   }, [view]);
-  const skeleton = (
-    <div className="initial-loading">
-      <LoadingSkeleton />
-    </div>
-  );
   return (
     <>
       {(entered || view !== "home") && (
-        <Suspense fallback={null}>
-          <Toaster
-            richColors
-            theme={theme === "light" ? "light" : "dark"}
-            position="top-center"
-          />
-        </Suspense>
+        <Toaster
+          richColors
+          theme={theme === "light" ? "light" : "dark"}
+          position="top-center"
+        />
       )}
-      <Suspense fallback={skeleton}>
-        {view === "home" ? (
-          <HomePage theme={theme} setTheme={setTheme} />
-        ) : view === "loading" ? (
-          skeleton
-        ) : view === "error" ? (
-          <EntryError
-            text={error}
-            retry={() => {
-              setLoading(true);
-              void check();
-            }}
-          />
-        ) : view === "login" || !data ? (
-          <LoginPage
-            key={location.pathname}
-            onLogin={refresh}
-            initialMode={location.pathname === "/cadastro" ? "signup" : "login"}
-            showHomeLink={!isInstalledApp()}
-          />
-        ) : (
-          <SignedApp
-            data={data}
-            month={month}
-            setMonth={setMonth}
-            theme={theme}
-            setTheme={setTheme}
-            refresh={refresh}
-            logout={logout}
-          />
-        )}
-      </Suspense>
+      {view === "home" ? (
+        <HomePage theme={theme} setTheme={setTheme} />
+      ) : view === "loading" ? (
+        skeleton
+      ) : view === "error" ? (
+        <EntryError
+          text={error}
+          retry={() => {
+            setLoading(true);
+            void check();
+          }}
+        />
+      ) : view === "login" || !data ? (
+        <LoginPage
+          key={location.pathname}
+          onLogin={refresh}
+          initialMode={location.pathname === "/cadastro" ? "signup" : "login"}
+          showHomeLink={!isInstalledApp()}
+        />
+      ) : (
+        <SignedApp
+          data={data}
+          month={month}
+          setMonth={setMonth}
+          theme={theme}
+          setTheme={setTheme}
+          refresh={refresh}
+          logout={logout}
+        />
+      )}
     </>
   );
 }

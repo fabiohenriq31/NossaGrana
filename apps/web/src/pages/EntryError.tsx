@@ -1,20 +1,27 @@
-import { EmptyState } from "@/components/common";
-import { Button } from "@/components/ui/button";
+import { Inbox } from "lucide-react";
 
-/** Quem já usa o app vê isto quando o servidor não responde. */
+/**
+ * Aviso de que o servidor não respondeu ou uma tela não carregou. Vai junto com
+ * a Home, sem depender de outro arquivo: por isso não usa `common` nem `Button`.
+ */
 export default function EntryError({
   text,
   retry,
+  inApp,
 }: {
   text: string;
   retry: () => void;
+  inApp?: boolean;
 }) {
   return (
-    <div className="login-page">
-      <EmptyState
-        text={text}
-        action={<Button onClick={retry}>Tentar novamente</Button>}
-      />
+    <div className={inApp ? undefined : "login-page"} role="alert">
+      <div className="empty">
+        <Inbox size={30} />
+        <p>{text}</p>
+        <button type="button" className="ui-button primary" onClick={retry}>
+          Tentar novamente
+        </button>
+      </div>
     </div>
   );
 }

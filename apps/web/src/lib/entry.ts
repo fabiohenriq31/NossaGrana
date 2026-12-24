@@ -36,5 +36,12 @@ export function isReturning(store: Store, now = Date.now()): boolean {
   const age = now - Number(seen);
   return Number(seen) > 0 && age >= 0 && age < SESSION_MS;
 }
+/** Lê o sinal uma vez, na abertura. Visitante novo fica anotado já aqui: o tema
+ * salvo logo em seguida não pode fazer dele um usuário antigo ao recarregar. */
+export function startVisit(store: Store): boolean {
+  const returning = isReturning(store);
+  if (!returning && store.getItem(KEY) === null) markVisit(store, false);
+  return returning;
+}
 export const markVisit = (store: Store, signedIn: boolean, now = Date.now()) =>
   store.setItem(KEY, signedIn ? String(now) : "0");

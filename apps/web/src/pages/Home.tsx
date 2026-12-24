@@ -167,7 +167,7 @@ export function HomePage({
     return () => removeEventListener("scroll", move);
   }, []);
   useLayoutEffect(() => {
-    const id = decodeURIComponent(location.hash.slice(1)),
+    const id = hashId(),
       go = () =>
         document.getElementById(id)?.scrollIntoView({ behavior: "instant" });
     let gone = false;
@@ -404,7 +404,8 @@ export function HomePage({
           <article data-item>
             <h3>Saúde financeira</h3>
             <p>
-              Reserva de emergência, metas dos dois e um plano para chegar lá.
+              Reserva de emergência, metas dos dois e um caminho para chegar lá.
+              Depende do plano assinado.
             </p>
             <p className="h-proof">
               Exemplo: <b>2 de 6</b> meses guardados
@@ -551,6 +552,15 @@ export function HomePage({
 }
 
 /** Em que ponto da história a pessoa está, no meio da tela. */
+/** O endereço pode chegar com "%" solto, que não dá para decodificar. */
+const hashId = () => {
+  const id = location.hash.slice(1);
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+};
 function whereAmI(root: HTMLElement) {
   for (const el of root.querySelectorAll<HTMLElement>("[data-scene]")) {
     const b = el.getBoundingClientRect(),

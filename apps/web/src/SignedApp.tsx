@@ -1,6 +1,7 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import type { Overview } from "../../../packages/shared/src/types";
+import { part } from "./components/Part";
 import { Shell } from "./components/Shell";
 import { LoadingSkeleton, EmptyState } from "./components/common";
 import { Button } from "./components/ui/button";
@@ -14,10 +15,15 @@ import { PlanningPage, CalendarPage } from "./pages/PlanningCalendar";
 import { CategoriesPage, ReportsPage } from "./pages/CategoriesReports";
 import { SettingsPage } from "./pages/SettingsLogin";
 import { PlanPage, FeatureGate } from "./pages/Plan";
-const AdminPage = lazy(() =>
-  import("./pages/Admin").then((m) => ({ default: m.AdminPage })),
-);
-const FinancialHealthPage = lazy(() => import("./pages/FinancialHealth"));
+const separate = { fallback: <LoadingSkeleton />, inApp: true },
+  AdminPage = part(
+    () => import("./pages/Admin").then((m) => m.AdminPage),
+    separate,
+  ),
+  FinancialHealthPage = part(
+    () => import("./pages/FinancialHealth").then((m) => m.default),
+    separate,
+  );
 
 /** Tudo que só existe depois do login. Fica em arquivo separado da Home. */
 export default function SignedApp({
@@ -60,9 +66,7 @@ export default function SignedApp({
           path="/saude-financeira"
           element={
             <FeatureGate data={data} feature="financialHealth">
-              <Suspense fallback={<LoadingSkeleton />}>
-                <FinancialHealthPage {...common} onNew={newTransaction} />
-              </Suspense>
+              <FinancialHealthPage {...common} onNew={newTransaction} />
             </FeatureGate>
           }
         />
@@ -154,14 +158,7 @@ export default function SignedApp({
         />
         <Route path="/plano" element={<PlanPage refresh={refresh} />} />
         {data.user.role === "ADMIN" && (
-          <Route
-            path="/admin"
-            element={
-              <Suspense fallback={<LoadingSkeleton />}>
-                <AdminPage />
-              </Suspense>
-            }
-          />
+          <Route path="/admin" element={<AdminPage />} />
         )}
         <Route
           path="/categorias"

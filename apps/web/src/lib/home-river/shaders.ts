@@ -55,7 +55,8 @@ void main(){
  int nl=textureSize(lin,0).x-1;float f=clamp(q.y/H,0.,1.)*float(nl);int i=int(f),i2=min(i+1,nl);float ff=f-float(i);
  vec4 l=mix(texelFetch(lin,ivec2(i,0),0),texelFetch(lin,ivec2(i2,0),0),ff),m=mix(texelFetch(lin,ivec2(i,1),0),texelFetch(lin,ivec2(i2,1),0),ff);
  float px=0.,dp=-1e4;
- if(poco.w>.5&&p.y<=poco.y){float u=clamp(q.x/W.x,0.,1.)*255.;int j=int(u);px=mix(texelFetch(sup,ivec2(j,0),0).r,texelFetch(sup,ivec2(min(j+1,255),0),0).r,u-float(j));dp=q.y-px;}
+ // o nível desce um pouco além do fim da cena, até as margens da próxima abrirem
+ if(poco.w>.5&&p.y<=poco.y+H*4.5/float(nl)){float u=clamp(q.x/W.x,0.,1.)*255.;int j=int(u);px=mix(texelFetch(sup,ivec2(j,0),0).r,texelFetch(sup,ivec2(min(j+1,255),0),0).r,u-float(j));dp=q.y-px;}
  vec4 tm=texture(txt,uv);float gt=(tm.b-.46)*22.;
  // longe da água não há nada para desenhar
  float perto=max(max(min(q.x-l.x,l.y-q.x),min(q.x-l.z,l.w-q.x)),max(dp,gt));

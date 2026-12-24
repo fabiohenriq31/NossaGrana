@@ -4,6 +4,7 @@ import {
   entryView,
   isReturning,
   markVisit,
+  startVisit,
   type EntryState,
 } from "../apps/web/src/lib/entry";
 
@@ -77,4 +78,17 @@ test("entrada: a lembrança vale o tempo da sessão e some ao sair", () => {
   assert.equal(isReturning(s, 9 * hour), false);
   markVisit(s, false, 10 * hour);
   assert.equal(isReturning(s, 10 * hour), false);
+});
+test("entrada: visitante novo que recarrega antes de o servidor responder vê a Home", () => {
+  const s = store();
+  assert.equal(startVisit(s), false);
+  s.setItem("ng-theme", "dark"); // o app salva o tema logo depois
+  assert.equal(startVisit(s), false);
+  assert.equal(entryView(state({ returning: startVisit(s) })), "home");
+});
+test("entrada: quem já usava o app antes da lembrança existir segue sem ver a Home", () => {
+  const s = store({ "ng-theme": "dark" });
+  assert.equal(startVisit(s), true);
+  assert.equal(startVisit(s), true);
+  assert.equal(s.getItem("ng-last-visit"), null);
 });
